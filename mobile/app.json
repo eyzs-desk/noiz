@@ -1,0 +1,52 @@
+{
+  "expo": {
+    "name": "NOIZ",
+    "slug": "noiz-laren",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "noiz",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": false,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FEFAE0"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.vercel.noiz.laren",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "NOIZ memerlukan akses mikrofon untuk merekam rapat warga dalam Bahasa Indonesia, Jawa Ngoko, dan Kromo Alus."
+      }
+    },
+    "android": {
+      "package": "app.vercel.noiz.laren",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#FEFAE0"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-av",
+        {
+          "microphonePermission": "NOIZ memerlukan izin mikrofon untuk merekam rapat dan membuat notulensi offline."
+        }
+      ]
+    ],
+    "extra": {
+      "apiUrl": "https://noiz.vercel.app",
+      "region": "Indonesia (ID • Ngoko • Kromo)",
+      "eas": {
+        "projectId": "noiz-laren-lamongan"
+      }
+    }
+  }
+}

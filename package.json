@@ -1,0 +1,24 @@
+{
+  "name": "noiz-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "NOIZ — Offline-first trilingual meeting notes (Indonesia, Jawa Ngoko, Jawa Kromo Alus) for work, study, community, UMKM, and institutions",
+  "workspaces": [
+    "packages/*",
+    "web",
+    "mobile"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=web run dev",
+    "build:web": "npm --workspace=web run build",
+    "start:web": "npm --workspace=web run start",
+    "lint:web": "npm --workspace=web run lint",
+    "dev:mobile": "npm --workspace=mobile run start",
+    "android:mobile": "npm --workspace=mobile run android",
+    "typecheck:shared": "tsc --noEmit -p packages/shared/tsconfig.json",
+    "test:classifier": "node --experimental-strip-types packages/shared/test-classifier.ts"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

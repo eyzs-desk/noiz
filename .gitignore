@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+web/.next/
+web/out/
+
+# Expo
+mobile/.expo/
+mobile/dist/
+mobile/android/
+mobile/ios/
+mobile/web-build/
+
+# Env
+.env
+.env*.local
+
+# Misc
+.DS_Store
+*.log
+*.tsbuildinfo
+.vercel/
+
+# Home / VM noise & local APK
+.android/
+.gradle/
+.gemini/
+.bash*
+.profile
+.cache/
+.config/
+.local/
+.npm/
+upload/
+*.apk
