@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,6 +15,7 @@ import {
   glossToIndoBaku,
   LANG_META,
   type LangTag,
+  type MeetingFolder,
   type MeetingRecord,
   type NotulenTemplate,
 } from '@noiz/shared';
@@ -27,56 +29,110 @@ const TEMPLATE_OPTS: Array<{ key: NotulenTemplate; label: string }> = [
   { key: 'instansi', label: 'Kop Surat' },
 ];
 
-export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingRecord }) {
-  const [meeting, setMeeting] = useState<MeetingRecord>(initialMeeting);
+interface Props {
+  meeting: MeetingRecord | null;
+  folders: MeetingFolder[];
+  onUpdateMeeting: (meeting: MeetingRecord) => void;
+  onDeleteMeeting: (id: string) => void;
+  onStartRecord: () => void;
+}
+
+export function ResultScreen({
+  meeting: incoming,
+  folders,
+  onUpdateMeeting,
+  onDeleteMeeting,
+  onStartRecord,
+}: Props) {
+  const [meeting, setMeeting] = useState<MeetingRecord | null>(incoming);
   const [tab, setTab] = useState<'crosscheck' | 'transkrip' | 'notulen'>(
-    initialMeeting.notulen.crosschecked === false ? 'crosscheck' : 'notulen'
+    incoming?.notulen.crosschecked === false ? 'crosscheck' : 'notulen'
   );
-  const [template, setTemplate] = useState<NotulenTemplate>(
-    initialMeeting.notulen.template ?? 'umum'
-  );
-  const [todos, setTodos] = useState(initialMeeting.notulen.todoList);
-  const kop = meeting.notulen.kopSurat ?? DEFAULT_KOP_SURAT;
+
+  useEffect(() => {
+    setMeeting(incoming);
+    if (incoming) {
+      setTab(incoming.notulen.crosschecked === false ? 'crosscheck' : 'notulen');
+    }
+  }, [incoming?.id]);
 
   const speakerSlots = useMemo(() => {
+    if (!meeting) return [];
     const map = new Map<string, string>();
     for (const seg of meeting.segments) {
       const key = seg.speakerId || seg.speaker;
       if (!map.has(key)) map.set(key, seg.speaker);
     }
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [meeting.segments]);
+  }, [meeting?.segments]);
+
+  if (!meeting) {
+    return (
+      <GridPaperBg>
+        <View style={styles.emptyWrap}>
+          <Text style={styles.emptyBig}>Belum ada notulen</Text>
+          <Text style={styles.emptyDesc}>
+            Rekam rapat pertamamu atau buka salah satu rekaman dari tab Saved.
+          </Text>
+          <TouchableOpacity style={styles.goRecordBtn} onPress={onStartRecord}>
+            <Text style={styles.goRecordText}>🎙 Mulai Rekam</Text>
+          </TouchableOpacity>
+        </View>
+      </GridPaperBg>
+    );
+  }
+
+  const kop = meeting.notulen.kopSurat ?? DEFAULT_KOP_SURAT;
+  const template: NotulenTemplate = meeting.notulen.template ?? 'umum';
+
+  const commit = (next: MeetingRecord) => {
+    setMeeting(next);
+    onUpdateMeeting(next);
+  };
 
   const renameSpeaker = (slotId: string, oldName: string, newName: string) => {
     const nextSegments = meeting.segments.map((seg) =>
       (seg.speakerId || seg.speaker) === slotId ? { ...seg, speaker: newName } : seg
     );
-    setTodos((prev) => prev.map((t) => (t.owner === oldName ? { ...t, owner: newName } : t)));
-    setMeeting((prev) => ({
-      ...prev,
+    commit({
+      ...meeting,
       segments: nextSegments,
       notulen: {
-        ...prev.notulen,
+        ...meeting.notulen,
         peserta: Array.from(new Set(nextSegments.map((s) => s.speaker.trim() || 'Pembicara'))),
+        todoList: meeting.notulen.todoList.map((t) =>
+          t.owner === oldName ? { ...t, owner: newName } : t
+        ),
         crosschecked: false,
       },
-    }));
+    });
   };
 
   const updateSegmentText = (id: string, text: string) => {
-    setMeeting((prev) => ({
-      ...prev,
-      segments: prev.segments.map((s) =>
+    commit({
+      ...meeting,
+      segments: meeting.segments.map((s) =>
         s.id === id ? { ...s, text, translationIndo: glossToIndoBaku(text), verified: true } : s
       ),
-    }));
+    });
   };
 
   const updateSegmentTag = (id: string, tag: LangTag) => {
-    setMeeting((prev) => ({
-      ...prev,
-      segments: prev.segments.map((s) => (s.id === id ? { ...s, tag, verified: true } : s)),
-    }));
+    const nextSegments = meeting.segments.map((s) =>
+      s.id === id ? { ...s, tag, verified: true } : s
+    );
+    commit({
+      ...meeting,
+      segments: nextSegments,
+      notulen: {
+        ...meeting.notulen,
+        statistikBahasa: {
+          KROMO: nextSegments.filter((s) => s.tag === 'KROMO').length,
+          NGOKO: nextSegments.filter((s) => s.tag === 'NGOKO').length,
+          INDO: nextSegments.filter((s) => s.tag === 'INDO').length,
+        },
+      },
+    });
   };
 
   const finalizeCrosscheck = () => {
@@ -91,26 +147,35 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
       template,
       kopSurat: kop,
     });
-    setTodos(rebuilt.todoList);
-    setMeeting((prev) => ({
-      ...prev,
+    commit({
+      ...meeting,
       segments: cleanSegments,
       notulen: { ...rebuilt, crosschecked: true },
-    }));
+    });
     setTab('notulen');
   };
 
   const toggleTodo = (id: string) => {
-    setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
+    commit({
+      ...meeting,
+      notulen: {
+        ...meeting.notulen,
+        todoList: meeting.notulen.todoList.map((t) =>
+          t.id === id ? { ...t, done: !t.done } : t
+        ),
+      },
+    });
   };
 
-  const currentMeeting: MeetingRecord = {
-    ...meeting,
-    notulen: {
-      ...meeting.notulen,
-      template,
-      todoList: todos,
-    },
+  const moveFolder = (targetFolderId: string) => {
+    commit({ ...meeting, folderId: targetFolderId });
+  };
+
+  const confirmDelete = () => {
+    Alert.alert('Hapus Notulen?', `Hapus "${meeting.title}" secara permanen?`, [
+      { text: 'Batal', style: 'cancel' },
+      { text: 'Hapus', style: 'destructive', onPress: () => onDeleteMeeting(meeting.id) },
+    ]);
   };
 
   return (
@@ -123,59 +188,68 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
               {meeting.date} • {meeting.duration}
             </Text>
           </View>
-          {meeting.notulen.crosschecked ? (
-            <View style={styles.finalPill}>
-              <Text style={styles.finalText}>✓ Final</Text>
-            </View>
-          ) : null}
+          <TouchableOpacity style={styles.trashBtn} onPress={confirmDelete}>
+            <Text style={styles.trashText}>🗑</Text>
+          </TouchableOpacity>
         </View>
 
+        {/* Move Folder selector synced with Saved */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }} contentContainerStyle={{ gap: 6 }}>
+          {folders.map((f) => {
+            const on = meeting.folderId === f.id;
+            return (
+              <TouchableOpacity
+                key={f.id}
+                onPress={() => moveFolder(f.id)}
+                style={[styles.folderChip, on && { backgroundColor: f.color, borderColor: '#0A0A0A' }]}
+              >
+                <Text style={[styles.folderChipText, on && { color: f.textColor, fontWeight: '900' }]}>
+                  {f.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
         <View style={styles.actions}>
-          <TouchableOpacity style={styles.pdfBtn} onPress={() => exportNotulenPdf(currentMeeting)}>
+          <TouchableOpacity style={styles.pdfBtn} onPress={() => exportNotulenPdf(meeting)}>
             <Text style={styles.pdfText}>
               {template === 'instansi' ? 'PDF Kop Surat' : 'Export PDF'}
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.waBtn} onPress={() => shareToWhatsApp(currentMeeting)}>
+          <TouchableOpacity style={styles.waBtn} onPress={() => shareToWhatsApp(meeting)}>
             <Text style={styles.waText}>Share WA</Text>
           </TouchableOpacity>
         </View>
 
-        {/* 3 Tabs: Crosscheck | Transkrip | Notulen */}
+        {/* 3 Tabs */}
         <View style={styles.tabs}>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'crosscheck' && styles.tabCrosscheck]}
             onPress={() => setTab('crosscheck')}
           >
-            <Text style={[styles.tabText, tab === 'crosscheck' && styles.tabTextDark]}>
-              Crosscheck
-            </Text>
+            <Text style={[styles.tabText, tab === 'crosscheck' && styles.tabTextDark]}>Crosscheck</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'transkrip' && styles.tabActive]}
             onPress={() => setTab('transkrip')}
           >
-            <Text style={[styles.tabText, tab === 'transkrip' && styles.tabTextActive]}>
-              Transkrip
-            </Text>
+            <Text style={[styles.tabText, tab === 'transkrip' && styles.tabTextActive]}>Transkrip</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'notulen' && styles.tabActive]}
             onPress={() => setTab('notulen')}
           >
-            <Text style={[styles.tabText, tab === 'notulen' && styles.tabTextActive]}>
-              Notulen
-            </Text>
+            <Text style={[styles.tabText, tab === 'notulen' && styles.tabTextActive]}>Notulen</Text>
           </TouchableOpacity>
         </View>
 
-        {/* TAB 1: MODE CROSSCHECK */}
         {tab === 'crosscheck' && (
           <View style={styles.stack}>
             <View style={styles.mapCard}>
               <Text style={styles.mapTitle}>Ganti Inisial → Nama Asli</Text>
               <Text style={styles.mapSub}>
-                Ubah label P1/P2 ke nama sebenarnya. Semua baris &amp; peserta ikut otomatis berubah.
+                Perubahan otomatis tersimpan &amp; ikut memperbarui semua dialog, peserta, dan To-Do.
               </Text>
               {speakerSlots.map((slot) => {
                 const col = getSpeakerColor(slot.id);
@@ -235,7 +309,6 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
           </View>
         )}
 
-        {/* TAB 2: Transkrip Asli */}
         {tab === 'transkrip' && (
           <View style={styles.stack}>
             {meeting.segments.map((seg) => {
@@ -262,7 +335,6 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
           </View>
         )}
 
-        {/* TAB 3: Notulen Rapi */}
         {tab === 'notulen' && (
           <>
             <View style={styles.tplRow}>
@@ -272,7 +344,12 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
                   <TouchableOpacity
                     key={opt.key}
                     style={[styles.tplBtn, active && styles.tplActive]}
-                    onPress={() => setTemplate(opt.key)}
+                    onPress={() =>
+                      commit({
+                        ...meeting,
+                        notulen: { ...meeting.notulen, template: opt.key },
+                      })
+                    }
                   >
                     <Text style={[styles.tplText, active && styles.tplTextActive]}>{opt.label}</Text>
                   </TouchableOpacity>
@@ -307,7 +384,7 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
               ))}
 
               <Text style={styles.sectionTitle}>To-Do List</Text>
-              {todos.map((t) => (
+              {meeting.notulen.todoList.map((t) => (
                 <TouchableOpacity
                   key={t.id}
                   style={[styles.todo, t.done && styles.todoDone]}
@@ -332,17 +409,24 @@ export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingReco
 
 const styles = StyleSheet.create({
   scroll: { paddingTop: 50, paddingHorizontal: 18, paddingBottom: 112 },
+  emptyWrap: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 28 },
+  emptyBig: { fontSize: 24, fontWeight: '900', color: '#0A0A0A' },
+  emptyDesc: { fontSize: 13, color: 'rgba(10,10,10,0.6)', textAlign: 'center', marginTop: 6 },
+  goRecordBtn: { marginTop: 18, backgroundColor: '#0A0A0A', borderRadius: 999, paddingHorizontal: 24, paddingVertical: 14 },
+  goRecordText: { color: '#FFE66D', fontSize: 14, fontWeight: '900' },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   title: { fontSize: 32, fontWeight: '900', color: '#0A0A0A' },
   sub: { fontSize: 12, fontWeight: '700', color: 'rgba(10,10,10,0.55)', marginTop: 2 },
-  finalPill: { backgroundColor: '#6BCB77', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 },
-  finalText: { fontSize: 11, fontWeight: '900', color: '#0C2B14' },
-  actions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  trashBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  trashText: { fontSize: 17 },
+  folderChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
+  folderChipText: { fontSize: 11, fontWeight: '700', color: '#0A0A0A' },
+  actions: { flexDirection: 'row', gap: 10, marginTop: 12 },
   pdfBtn: { flex: 1, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
   pdfText: { color: '#FFE66D', fontSize: 12, fontWeight: '900' },
   waBtn: { flex: 1, backgroundColor: '#6BCB77', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
   waText: { color: '#0C2B14', fontSize: 12, fontWeight: '900' },
-  tabs: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 999, padding: 5, marginTop: 14 },
+  tabs: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 999, padding: 5, marginTop: 12 },
   tabBtn: { flex: 1, borderRadius: 999, paddingVertical: 10, alignItems: 'center' },
   tabCrosscheck: { backgroundColor: '#FF6B9D' },
   tabActive: { backgroundColor: '#0A0A0A' },
@@ -350,71 +434,25 @@ const styles = StyleSheet.create({
   tabTextDark: { color: '#2B0D17', fontWeight: '900' },
   tabTextActive: { color: '#FFFFFF' },
   tplRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  tplBtn: {
-    flex: 1,
-    borderRadius: 999,
-    paddingVertical: 8,
-    alignItems: 'center',
-    backgroundColor: 'rgba(255,255,255,0.85)',
-    borderWidth: 1,
-    borderColor: 'rgba(10,10,10,0.1)',
-  },
+  tplBtn: { flex: 1, borderRadius: 999, paddingVertical: 8, alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.85)', borderWidth: 1, borderColor: 'rgba(10,10,10,0.1)' },
   tplActive: { backgroundColor: '#FFE66D', borderColor: '#0A0A0A' },
   tplText: { fontSize: 11, fontWeight: '800', color: 'rgba(10,10,10,0.6)' },
   tplTextActive: { color: '#2B2300' },
   stack: { gap: 12, marginTop: 14 },
-  mapCard: {
-    backgroundColor: '#FEFAE0',
-    borderRadius: 24,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(10,10,10,0.1)',
-  },
+  mapCard: { backgroundColor: '#FEFAE0', borderRadius: 24, padding: 16, borderWidth: 1, borderColor: 'rgba(10,10,10,0.1)' },
   mapTitle: { fontSize: 16, fontWeight: '900', color: '#0A0A0A' },
   mapSub: { fontSize: 11.5, color: 'rgba(10,10,10,0.6)', marginTop: 2, marginBottom: 10 },
-  mapRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 8,
-    marginTop: 7,
-  },
+  mapRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 8, marginTop: 7 },
   mapInput: { flex: 1, fontSize: 14, fontWeight: '800', color: '#0A0A0A' },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 16,
-    marginTop: 4,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
-  },
+  card: { backgroundColor: '#FFFFFF', borderRadius: 24, padding: 16, marginTop: 4, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   rowSpeaker: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   speaker: { fontSize: 14, fontWeight: '900', color: '#0A0A0A' },
   tagSwitch: { flexDirection: 'row', gap: 4 },
   miniTag: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   miniTagText: { fontSize: 10, fontWeight: '900' },
-  editBox: {
-    backgroundColor: '#FAF8F2',
-    borderRadius: 14,
-    padding: 10,
-    fontSize: 13.5,
-    fontWeight: '600',
-    color: '#0A0A0A',
-    minHeight: 54,
-  },
-  finalBtn: {
-    marginTop: 6,
-    backgroundColor: '#0A0A0A',
-    borderRadius: 999,
-    paddingVertical: 15,
-    alignItems: 'center',
-  },
+  editBox: { backgroundColor: '#FAF8F2', borderRadius: 14, padding: 10, fontSize: 13.5, fontWeight: '600', color: '#0A0A0A', minHeight: 54 },
+  finalBtn: { marginTop: 6, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 15, alignItems: 'center' },
   finalBtnText: { color: '#FFE66D', fontSize: 14, fontWeight: '900' },
   tagPill: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
   tagText: { fontSize: 10, fontWeight: '900' },
@@ -427,16 +465,7 @@ const styles = StyleSheet.create({
   notulenTitle: { fontSize: 18, fontWeight: '900', color: '#0A0A0A', marginBottom: 10 },
   sectionTitle: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 14, marginBottom: 6 },
   pesertaWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  pesertaPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#FAF8F2',
-    borderRadius: 999,
-    paddingVertical: 4,
-    paddingLeft: 4,
-    paddingRight: 10,
-  },
+  pesertaPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FAF8F2', borderRadius: 999, paddingVertical: 4, paddingLeft: 4, paddingRight: 10 },
   pesertaText: { fontSize: 12, fontWeight: '700', color: '#0A0A0A' },
   bullet: { fontSize: 13, lineHeight: 19, color: '#222', marginBottom: 4 },
   todo: { flexDirection: 'row', gap: 10, backgroundColor: '#FAF8F2', padding: 12, borderRadius: 16, marginTop: 8 },

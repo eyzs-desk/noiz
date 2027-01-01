@@ -1,4 +1,3 @@
-import * as FileSystem from 'expo-file-system';
 import {
   buildOfflineNotulen,
   classifySentence,
@@ -8,197 +7,175 @@ import {
   type TranscriptSegment,
 } from '@noiz/shared';
 
-const API_BASE =
-  process.env.EXPO_PUBLIC_API_URL ||
-  process.env.NEXT_PUBLIC_API_URL ||
-  'https://noiz.vercel.app';
+const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
-export interface TranscribeSyncResult {
-  mode: 'online-groq' | 'offline-whisper';
+export interface ProcessMeetingResult {
+  mode: 'live-stt' | 'groq-direct' | 'backend-api' | 'empty-draft';
   segments: TranscriptSegment[];
   meeting: MeetingRecord;
+  notice?: string;
 }
 
-function loadOptionalModule<T = Record<string, unknown>>(moduleName: string): T | null {
-  try {
-    const g = globalThis as unknown as {
-      __non_webpack_require__?: (m: string) => T;
-      require?: (m: string) => T;
-    };
-    const dynRequire = g.__non_webpack_require__ || g.require;
-    if (typeof dynRequire === 'function') {
-      return dynRequire(moduleName);
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-async function checkIsOnline(): Promise<boolean> {
-  try {
-    const netinfo = loadOptionalModule<{
-      fetch?: () => Promise<{ isConnected?: boolean; isInternetReachable?: boolean | null }>;
-    }>('@react-native-community/netinfo');
-    if (netinfo?.fetch) {
-      const state = await netinfo.fetch();
-      return Boolean(state.isConnected && state.isInternetReachable !== false);
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    await fetch(`${API_BASE}/api/meetings`, { method: 'GET', signal: controller.signal });
-    clearTimeout(timeout);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function runOfflineWhisperCpp(
-  audioUri: string | null,
-  fallbackSegments: TranscriptSegment[]
+/**
+ * Direct Groq Whisper upload straight from the Android phone (no Vercel backend required!).
+ */
+async function transcribeWithGroqDirect(
+  audioUri: string,
+  groqApiKey: string,
+  lang: 'id-ID' | 'jv-ID'
 ): Promise<TranscriptSegment[]> {
-  if (!audioUri) return fallbackSegments;
-  try {
-    const modelPath = `${FileSystem.documentDirectory}models/ggml-base.bin`;
-    const info = await FileSystem.getInfoAsync(modelPath);
-    if (!info.exists) return fallbackSegments;
+  const form = new FormData();
+  form.append('file', {
+    uri: audioUri,
+    name: `noiz-${Date.now()}.m4a`,
+    type: 'audio/m4a',
+  } as unknown as Blob);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('language', lang === 'jv-ID' ? 'jw' : 'id');
+  form.append('response_format', 'verbose_json');
+  form.append(
+    'prompt',
+    `Rapat atau diskusi dalam campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. Kosakata: ${MANDATORY_DICTIONARY.join(', ')}.`
+  );
 
-    const whisperMod = loadOptionalModule<{
-      initWhisper?: (opts: { filePath: string }) => Promise<{
-        transcribe: (
-          uri: string,
-          opts: { language: string; prompt: string }
-        ) => { promise: Promise<{ result?: string }> };
-      }>;
-    }>('whisper.rn');
-    if (!whisperMod?.initWhisper) return fallbackSegments;
+  const res = await fetch(GROQ_WHISPER_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${groqApiKey.trim()}` },
+    body: form,
+  });
 
-    const context = await whisperMod.initWhisper({ filePath: modelPath });
-    const { promise } = context.transcribe(audioUri, {
-      language: 'id',
-      prompt: `Rapat campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. Kosakata: ${MANDATORY_DICTIONARY.join(', ')}`,
-    });
-    const result = await promise;
-    const rawLines: string[] = String(result?.result || '')
-      .split(/\n+|(?<=[.!?])\s+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (rawLines.length === 0) return fallbackSegments;
-
-    return rawLines.map((line, i) => {
-      const cls = classifySentence(line);
-      return {
-        id: `offline-${Date.now()}-${i}`,
-        speakerId: 'speaker-1',
-        speaker: 'Pembicara 1',
-        timestamp: `00:0${Math.min(i, 9)}:15`,
-        text: line,
-        tag: cls.tag,
-        matchedWords: cls.matchedWords,
-        translationIndo: glossToIndoBaku(line),
-        verified: false,
-      };
-    });
-  } catch {
-    return fallbackSegments;
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Groq Whisper (${res.status}): ${errText.slice(0, 120)}`);
   }
+
+  const data = (await res.json()) as {
+    text?: string;
+    segments?: Array<{ start?: number; text?: string }>;
+  };
+
+  if (Array.isArray(data.segments) && data.segments.length > 0) {
+    let speakerNum = 1;
+    let prevEnd = 0;
+    return data.segments
+      .map((seg, i) => {
+        const clean = (seg.text ?? '').trim();
+        if (!clean) return null;
+        const startSec = Math.max(0, Math.round(seg.start ?? 0));
+        // Heuristic pause-based speaker change hint (user can refine in Crosscheck)
+        if (i > 0 && startSec - prevEnd >= 3) {
+          speakerNum = speakerNum === 1 ? 2 : 1;
+        }
+        prevEnd = startSec + 2;
+        const cls = classifySentence(clean);
+        const h = Math.floor(startSec / 3600);
+        const m = Math.floor((startSec % 3600) / 60);
+        const s = startSec % 60;
+        return {
+          id: `groq-${Date.now()}-${i}`,
+          speakerId: `speaker-${speakerNum}`,
+          speaker: `Pembicara ${speakerNum}`,
+          timestamp: [h, m, s].map((v) => String(v).padStart(2, '0')).join(':'),
+          text: clean,
+          tag: cls.tag,
+          matchedWords: cls.matchedWords,
+          translationIndo: glossToIndoBaku(clean),
+          verified: false,
+        } as TranscriptSegment;
+      })
+      .filter((x): x is TranscriptSegment => Boolean(x));
+  }
+
+  const rawLines = (data.text ?? '')
+    .split(/\n+|(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return rawLines.map((line, i) => {
+    const cls = classifySentence(line);
+    const sec = i * 8;
+    return {
+      id: `groq-${Date.now()}-${i}`,
+      speakerId: 'speaker-1',
+      speaker: 'Pembicara 1',
+      timestamp: `00:${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`,
+      text: line,
+      tag: cls.tag,
+      matchedWords: cls.matchedWords,
+      translationIndo: glossToIndoBaku(line),
+      verified: false,
+    };
+  });
 }
 
-export async function syncAndProcessMeeting(params: {
+export async function processRecordedMeeting(params: {
+  folderId: string;
   title: string;
   location?: string;
   duration: string;
   audioUri: string | null;
   liveSegments: TranscriptSegment[];
-}): Promise<TranscribeSyncResult> {
-  const online = await checkIsOnline();
-  const location = params.location || 'Offline / Tatap Muka';
+  lang: 'id-ID' | 'jv-ID';
+  groqApiKey?: string;
+  apiBaseUrl?: string;
+}): Promise<ProcessMeetingResult> {
+  const location = params.location || 'Tatap Muka / Offline';
+  let segments = [...params.liveSegments];
+  let mode: ProcessMeetingResult['mode'] = 'live-stt';
+  let notice: string | undefined;
 
-  if (online) {
-    try {
-      const formData = new FormData();
-      if (params.audioUri) {
-        formData.append('audio', {
+  // If we recorded audio without live STT lines, transcribe via Groq direct OR custom backend API
+  if (segments.length === 0 && params.audioUri) {
+    if (params.groqApiKey?.trim()) {
+      try {
+        segments = await transcribeWithGroqDirect(params.audioUri, params.groqApiKey, params.lang);
+        mode = 'groq-direct';
+      } catch (err) {
+        notice = err instanceof Error ? err.message : 'Gagal menghubungi Groq Whisper.';
+      }
+    } else if (params.apiBaseUrl?.trim()) {
+      try {
+        const form = new FormData();
+        form.append('audio', {
           uri: params.audioUri,
           name: `noiz-${Date.now()}.m4a`,
           type: 'audio/m4a',
         } as unknown as Blob);
-      }
-      if (params.liveSegments.length > 0) {
-        formData.append('text', params.liveSegments.map((s) => s.text).join('\n'));
-      }
-
-      const trRes = await fetch(`${API_BASE}/api/transcribe`, {
-        method: 'POST',
-        body: formData,
-      });
-      const trData = await trRes.json();
-
-      if (trData?.ok && Array.isArray(trData.segments) && trData.segments.length > 0) {
-        const segmentsToUse =
-          params.liveSegments.length > 0 ? params.liveSegments : trData.segments;
-        const ntRes = await fetch(`${API_BASE}/api/notulen`, {
+        const res = await fetch(`${params.apiBaseUrl.replace(/\/$/, '')}/api/transcribe`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            title: params.title,
-            location,
-            duration: params.duration,
-            audioUrl: trData.audioUrl,
-            segments: segmentsToUse,
-          }),
+          body: form,
         });
-        const ntData = await ntRes.json();
-        if (ntData?.ok && ntData?.meeting) {
-          return {
-            mode: 'online-groq',
-            segments: segmentsToUse,
-            meeting: {
-              ...ntData.meeting,
-              notulen: { ...ntData.meeting.notulen, crosschecked: false },
-            },
-          };
+        const data = await res.json();
+        if (data?.ok && Array.isArray(data.segments) && data.segments.length > 0) {
+          segments = data.segments;
+          mode = 'backend-api';
         }
+      } catch {
+        notice = 'Server transkrip tidak dapat dijangkau.';
       }
-    } catch {
-      // fall through cleanly to offline flow
     }
   }
 
-  const offlineSegments = await runOfflineWhisperCpp(params.audioUri, params.liveSegments);
-  const segments =
-    offlineSegments.length > 0
-      ? offlineSegments
-      : [
-          {
-            id: `draft-${Date.now()}`,
-            speakerId: 'speaker-1',
-            speaker: 'Pembicara 1',
-            timestamp: '00:00:00',
-            text: '(Audio tersimpan offline. Ketik/tempel hasil transkrip di sini lalu ganti nama pembicara di Mode Crosscheck.)',
-            tag: 'INDO' as const,
-            matchedWords: [],
-            translationIndo: '',
-            verified: false,
-          },
-        ];
+  if (segments.length === 0) {
+    mode = 'empty-draft';
+  }
 
   const notulen = buildOfflineNotulen(params.title, segments, { location });
-  return {
-    mode: 'offline-whisper',
+  const meeting: MeetingRecord = {
+    id: `mtg-${Date.now()}`,
+    folderId: params.folderId,
+    title: params.title,
+    date: notulen.tanggal,
+    duration: params.duration,
+    location,
+    audioUrl: params.audioUri ?? undefined,
+    source: mode === 'groq-direct' || mode === 'backend-api' ? 'online-groq' : 'live-stt',
     segments,
-    meeting: {
-      id: `offline-${Date.now()}`,
-      folderId: 'rekaman-audio',
-      title: params.title,
-      date: notulen.tanggal,
-      duration: params.duration,
-      location,
-      source: 'offline-whisper',
-      segments,
-      notulen: { ...notulen, crosschecked: false },
+    notulen: {
+      ...notulen,
+      crosschecked: false,
     },
   };
+
+  return { mode, segments, meeting, notice };
 }
