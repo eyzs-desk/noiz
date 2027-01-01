@@ -1,8 +1,10 @@
 # NOIZ Android APK Releases
 
-- **v1.1.0 (terbaru)**: https://github.com/eyzs-desk/noiz/raw/releases/NOIZ-v1.1.0.apk
-  - Start record bersih dari `00:00:00` (tanpa rekaman palsu)
-  - Waveform metering mikrofon asli & catatan cepat
-  - Profil inisial (`P1`, `P2`, `P3`, `AI`) + **Mode Crosscheck** (ganti ke nama asli, edit teks, ubah tag bahasa, finalkan notulen)
-  - SHA-256: `76c0433e2b7035afff30e5d33745bff8554502d0cdb1f3d499eff74f0d38fa5f`
-- **v1.0.0**: https://github.com/eyzs-desk/noiz/raw/releases/NOIZ-release.apk
+- **v1.2.0 arm64-v8a (TERBARU — 13.11 MB)**: https://github.com/eyzs-desk/noiz/raw/releases/NOIZ-v1.2.0-arm64.apk
+  - Native Android `SpeechRecognizer` live STT (`id-ID` / `jv-ID`) + auto-restart & jeda ganti pembicara
+  - Opsi **Groq Whisper** langsung dari HP via tombol ⚙️
+  - **CRUD Folder & Rekaman nyata** (tombol `+` buat folder baru, tahan folder untuk Rename/Delete, isi folder sinkron live, mulai dari `0 rekaman`)
+  - Ramping **13.11 MB** (`arm64-v8a`, R8 minify, `shrinkResources`, kompresi `.so`)
+  - SHA-256: `38937f6bab3093c067ffe187f750a9dee4dea2b80fdce66811c49d175a0ef5a9`
+- **v1.1.0 universal**: https://github.com/eyzs-desk/noiz/raw/releases/NOIZ-v1.1.0.apk
+- **v1.0.0 universal**: https://github.com/eyzs-desk/noiz/raw/releases/NOIZ-release.apk
