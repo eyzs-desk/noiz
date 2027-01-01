@@ -23,6 +23,12 @@ import {
   type TranscriptSegment,
 } from '@noiz/shared';
 import { NoizSpeech } from '../services/nativeSpeech';
+import {
+  getActiveRecording,
+  releaseAllMicResources,
+  startSafeAudioRecording,
+  stopSafeAudioRecording,
+} from '../services/micManager';
 import { processRecordedMeeting } from '../services/transcribe';
 import { DEFAULT_GEMINI_MODEL } from '../services/gemini';
 import type { NoizSettings } from '../services/storage';
@@ -55,15 +61,14 @@ export function RecordingScreen({
 }: Props) {
   const [title, setTitle] = useState('');
   const [location, setLocation] = useState('');
-  const [folderId, setFolderId] = useState(defaultFolderId || folders[0]?.id || 'kerja-kantor');
-  const [engine, setEngine] = useState<EngineMode>(
-    settings.geminiApiKey?.trim() ? 'gemini-audio' : 'live-stt'
-  );
+  const [folderId, setFolderId] = useState(defaultFolderId || '');
+  // Default to Live STT so words appear IMMEDIATELY while speaking (and Gemini auto-summarizes on Stop if key is set!)
+  const [engine, setEngine] = useState<EngineMode>('live-stt');
   const [lang, setLang] = useState<'id-ID' | 'jv-ID'>(settings.defaultLang || 'id-ID');
   const [phase, setPhase] = useState<RecordPhase>('idle');
   const [processing, setProcessing] = useState(false);
+  const [processingLabel, setProcessingLabel] = useState('');
   const [seconds, setSeconds] = useState(0);
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [bars, setBars] = useState<number[]>(Array.from({ length: 24 }, () => 12));
   const [speakers, setSpeakers] = useState([
     { id: 'speaker-1', label: 'Pembicara 1' },
@@ -74,8 +79,8 @@ export function RecordingScreen({
   const [partialText, setPartialText] = useState('');
   const [statusNote, setStatusNote] = useState(
     settings.geminiApiKey?.trim()
-      ? 'Mode Gemini AI aktif — akurat untuk Indo + Ngoko + Kromo + Keputusan Akhir.'
-      : 'Live STT aktif. Tap ⚙️ untuk pasang Gemini AI Key (akurasi Jawa & rangkuman jauh lebih pintar!).'
+      ? 'Live STT + Gemini aktif! Teks muncul langsung saat bicara & dirangkum Gemini saat Stop.'
+      : 'Live STT aktif — tekan Mulai Rekam lalu langsung bicara. Tap ⚙️ untuk pasang Gemini Key.'
   );
   const [showSettings, setShowSettings] = useState(false);
   const [geminiDraft, setGeminiDraft] = useState(settings.geminiApiKey || '');
@@ -94,9 +99,17 @@ export function RecordingScreen({
   autoSwitchRef.current = settings.autoSpeakerSwitch;
 
   useEffect(() => {
-    setFolderId(defaultFolderId || folders[0]?.id || 'kerja-kantor');
-  }, [defaultFolderId, folders]);
+    setFolderId(defaultFolderId || '');
+  }, [defaultFolderId]);
 
+  // Always guarantee microphone is released cleanly on unmount
+  useEffect(() => {
+    return () => {
+      releaseAllMicResources().catch(() => {});
+    };
+  }, []);
+
+  // Native Android SpeechRecognizer listeners
   useEffect(() => {
     if (!NoizSpeech.isSupported()) return;
 
@@ -141,7 +154,7 @@ export function RecordingScreen({
     });
     const subStatus = NoizSpeech.onStatus(({ status }) => {
       if (status === 'listening') {
-        setStatusNote('Mendengarkan... langsung bicara dalam Indo / Ngoko / Kromo.');
+        setStatusNote('Mendengarkan... teks muncul otomatis saat kamu bicara!');
       }
     });
     const subError = NoizSpeech.onError(({ message }) => {
@@ -154,16 +167,17 @@ export function RecordingScreen({
       subRms.remove();
       subStatus.remove();
       subError.remove();
-      NoizSpeech.stop().catch(() => {});
     };
   }, []);
 
+  // Timer counts ONLY while actively recording
   useEffect(() => {
     if (phase !== 'recording') return;
     const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(timer);
   }, [phase]);
 
+  // Waveform loop driven by real mic volume
   useEffect(() => {
     if (phase !== 'recording') {
       setBars(Array.from({ length: 24 }, () => 12));
@@ -171,9 +185,10 @@ export function RecordingScreen({
     }
     const wave = setInterval(async () => {
       let level = liveRmsRef.current;
-      if (engine !== 'live-stt' && recording) {
+      const activeRec = getActiveRecording();
+      if (engine !== 'live-stt' && activeRec) {
         try {
-          const st = await recording.getStatusAsync();
+          const st = await activeRec.getStatusAsync();
           if (st.isRecording && typeof st.metering === 'number') {
             level = Math.max(0.08, Math.min(1, (st.metering + 55) / 55));
           }
@@ -190,7 +205,7 @@ export function RecordingScreen({
       );
     }, 110);
     return () => clearInterval(wave);
-  }, [phase, engine, recording]);
+  }, [phase, engine]);
 
   const ensureMicPermission = async (): Promise<boolean> => {
     if (Platform.OS === 'android') {
@@ -198,7 +213,7 @@ export function RecordingScreen({
         PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         {
           title: 'Izin Mikrofon NOIZ',
-          message: 'NOIZ memerlukan akses mikrofon untuk mentranskrip rapat secara langsung.',
+          message: 'NOIZ memerlukan akses mikrofon untuk merekam & mentranskrip rapat.',
           buttonPositive: 'Izinkan',
         }
       );
@@ -216,6 +231,18 @@ export function RecordingScreen({
     setShowSettings(true);
   };
 
+  const resetSession = async () => {
+    await releaseAllMicResources();
+    setPhase('idle');
+    setSeconds(0);
+    setSegments([]);
+    setPartialText('');
+    setTitle('');
+    setLocation('');
+    setProcessing(false);
+    setProcessingLabel('');
+  };
+
   const handleStartOrResume = async () => {
     const ok = await ensureMicPermission();
     if (!ok) {
@@ -230,47 +257,51 @@ export function RecordingScreen({
     }
 
     if (engine === 'live-stt') {
+      // Make sure no stale Audio.Recording is holding the mic
+      await releaseAllMicResources();
       const avail = await NoizSpeech.isAvailable();
       if (!avail) {
-        setStatusNote('Google Speech tidak aktif. Pakai mode Gemini AI lewat ikon ⚙️.');
+        setStatusNote('Google Speech tidak aktif di HP ini. Beralihlah ke mode Gemini Audio.');
         return;
       }
       try {
         await NoizSpeech.start(lang);
         setPhase('recording');
-        setStatusNote('Mendengarkan... langsung bicara, transkrip muncul otomatis!');
+        setStatusNote('Mendengarkan... langsung bicara, transkrip muncul real-time!');
       } catch (e) {
         setStatusNote(e instanceof Error ? e.message : 'Gagal memulai SpeechRecognizer.');
       }
       return;
     }
 
-    // Audio recording mode (Gemini AI multimodal OR Groq Whisper)
-    if (phase === 'paused' && recording) {
-      await recording.startAsync().catch(() => {});
-      setPhase('recording');
-      setStatusNote(
-        engine === 'gemini-audio'
-          ? 'Melanjutkan rekaman untuk Gemini AI...'
-          : 'Melanjutkan rekaman untuk Groq Whisper...'
-      );
-      return;
+    // Audio recording mode (Gemini Audio OR Groq Whisper)
+    const activeRec = getActiveRecording();
+    if (phase === 'paused' && activeRec) {
+      try {
+        await activeRec.startAsync();
+        setPhase('recording');
+        setStatusNote(
+          engine === 'gemini-audio'
+            ? 'Melanjutkan rekaman audio untuk Gemini...'
+            : 'Melanjutkan rekaman audio untuk Groq...'
+        );
+        return;
+      } catch {
+        // Fall through to safely recreate recording
+      }
     }
+
     try {
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
-      const { recording: rec } = await Audio.Recording.createAsync({
-        ...Audio.RecordingOptionsPresets.HIGH_QUALITY,
-        isMeteringEnabled: true,
-      });
-      setRecording(rec);
+      await startSafeAudioRecording();
       setPhase('recording');
       setStatusNote(
         engine === 'gemini-audio'
-          ? 'Merekam audio asli — dikirim ke Gemini AI saat Stop (transkrip + rangkuman + keputusan!).'
-          : 'Merekam audio asli — dikirim ke Groq Whisper saat Stop.'
+          ? 'Merekam audio utuh — tekan Stop untuk transkrip & Keputusan Akhir Gemini.'
+          : 'Merekam audio utuh — dikirim ke Groq Whisper saat Stop.'
       );
-    } catch {
-      setStatusNote('Gagal membuka mikrofon untuk rekaman audio.');
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : 'Mikrofon sedang sibuk.';
+      setStatusNote(`Gagal membuka mikrofon: ${detail}. Coba tekan Mulai Rekam lagi.`);
     }
   };
 
@@ -279,10 +310,13 @@ export function RecordingScreen({
     setPartialText('');
     if (engine === 'live-stt') {
       await NoizSpeech.stop().catch(() => {});
-    } else if (recording) {
-      await recording.pauseAsync().catch(() => {});
+    } else {
+      const activeRec = getActiveRecording();
+      if (activeRec) {
+        await activeRec.pauseAsync().catch(() => {});
+      }
     }
-    setStatusNote('Dijeda. Tekan Lanjut atau Stop & Olah AI.');
+    setStatusNote('Dijeda. Tekan Lanjut atau Stop & Olah.');
   };
 
   const handleAddSpeaker = () => {
@@ -298,25 +332,19 @@ export function RecordingScreen({
     let audioUri: string | null = null;
 
     if (engine === 'live-stt') {
-      await NoizSpeech.stop().catch(() => {});
-      setStatusNote(
+      setProcessingLabel(
         settings.geminiApiKey?.trim()
-          ? 'Merangkum & mengambil Keputusan Akhir dengan Gemini AI...'
+          ? 'Gemini AI sedang merangkum & menarik Keputusan Akhir...'
           : 'Menyusun notulen...'
       );
-    } else if (recording) {
-      try {
-        await recording.stopAndUnloadAsync();
-        audioUri = recording.getURI();
-      } catch {
-        // ignore stop error
-      }
-      setRecording(null);
-      setStatusNote(
+      await NoizSpeech.stop().catch(() => {});
+    } else {
+      setProcessingLabel(
         engine === 'gemini-audio'
-          ? 'Gemini AI sedang mendengarkan audio (Indo + Ngoko + Kromo) & merangkum keputusan...'
+          ? 'Gemini AI sedang mendengarkan audio & menyusun keputusan...'
           : 'Groq Whisper sedang mentranskrip audio...'
       );
+      audioUri = await stopSafeAudioRecording();
     }
 
     const result = await processRecordedMeeting({
@@ -334,19 +362,16 @@ export function RecordingScreen({
       apiBaseUrl: settings.apiBaseUrl,
     });
 
-    setProcessing(false);
-    setPhase('idle');
+    await resetSession();
 
     if (result.segments.length === 0) {
       setStatusNote(
         result.notice ||
-          'Belum ada ucapan yang tertangkap. Pastikan suara terdengar jelas atau cek Gemini API Key di ⚙️.'
+          'Belum ada ucapan yang tertangkap. Pastikan suara jelas atau cek Gemini API Key di ⚙️.'
       );
       return;
     }
 
-    setSeconds(0);
-    setSegments([]);
     onProcessed(result.meeting);
   };
 
@@ -360,21 +385,19 @@ export function RecordingScreen({
       apiBaseUrl: apiUrlDraft.trim(),
       defaultLang: lang,
     });
-    if (cleanGemini) {
-      setEngine('gemini-audio');
-      setStatusNote('Gemini AI siap! Mode Gemini AI dipilih otomatis untuk akurasi Jawa + Keputusan Akhir.');
-    } else {
-      setStatusNote('Pengaturan disimpan.');
-    }
+    setStatusNote(
+      cleanGemini
+        ? 'Gemini API Key tersimpan! Gunakan Live STT (muncul langsung) atau Gemini Audio (audio utuh).'
+        : 'Pengaturan disimpan.'
+    );
     setShowSettings(false);
   };
 
   return (
     <View style={styles.root}>
-      {/* Top Bar */}
       <View style={styles.topBar}>
         <Text style={styles.kicker}>
-          {phase === 'idle' ? 'SIAP REKAM' : phase === 'recording' ? 'MEREKAM LIVE' : 'DIJEDA'}
+          {phase === 'idle' ? 'SIAP REKAM' : phase === 'recording' ? 'MEREKAM' : 'DIJEDA'}
         </Text>
         <TouchableOpacity style={styles.gearBtn} onPress={openSettingsModal}>
           <Text style={styles.gearText}>⚙️</Text>
@@ -383,25 +406,8 @@ export function RecordingScreen({
 
       <Text style={styles.timer}>{fmt(seconds)}</Text>
 
-      {/* Engine & Language Switcher: Gemini AI | Live STT | Groq */}
+      {/* Engine Chips: Live STT (shows text immediately!) | Gemini Audio (unbroken audio) | Groq */}
       <View style={styles.chipBar}>
-        <TouchableOpacity
-          disabled={phase !== 'idle'}
-          style={[styles.modeChip, engine === 'gemini-audio' && styles.modeChipGemini]}
-          onPress={() => {
-            setEngine('gemini-audio');
-            setStatusNote(
-              settings.geminiApiKey?.trim()
-                ? 'Mode Gemini AI aktif — akurat untuk Indo + Ngoko + Kromo + Keputusan Akhir!'
-                : 'Tap ⚙️ untuk tempel Gemini API Key gratis (aistudio.google.com/apikey).'
-            );
-          }}
-        >
-          <Text style={[styles.modeChipText, engine === 'gemini-audio' && styles.modeChipGeminiText]}>
-            ✨ Gemini AI
-          </Text>
-        </TouchableOpacity>
-
         <TouchableOpacity
           disabled={phase !== 'idle'}
           style={[styles.modeChip, engine === 'live-stt' && styles.modeChipOn]}
@@ -409,13 +415,26 @@ export function RecordingScreen({
             setEngine('live-stt');
             setStatusNote(
               settings.geminiApiKey?.trim()
-                ? 'Live STT saat bicara + otomatis dirangkum Gemini saat Stop!'
-                : 'Mode Live STT aktif — tekan Mulai Rekam lalu langsung bicara.'
+                ? 'Live STT + Gemini aktif! Teks langsung muncul & dirangkum Gemini saat Stop.'
+                : 'Live STT aktif — teks langsung muncul saat bicara!'
             );
           }}
         >
           <Text style={[styles.modeChipText, engine === 'live-stt' && styles.modeChipTextOn]}>
-            Live STT
+            Live + Gemini
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          disabled={phase !== 'idle'}
+          style={[styles.modeChip, engine === 'gemini-audio' && styles.modeChipGemini]}
+          onPress={() => {
+            setEngine('gemini-audio');
+            setStatusNote('Gemini Audio — rekam suara utuh untuk akurasi Jawa Kromo/Ngoko maksimal.');
+          }}
+        >
+          <Text style={[styles.modeChipText, engine === 'gemini-audio' && styles.modeChipGeminiText]}>
+            ✨ Gemini Audio
           </Text>
         </TouchableOpacity>
 
@@ -443,12 +462,12 @@ export function RecordingScreen({
         )}
       </View>
 
-      {/* Metadata + Folder Picker */}
+      {/* Metadata */}
       <View style={styles.metaRow}>
         <TextInput
           value={title}
           onChangeText={setTitle}
-          placeholder="Judul rapat (opsional — AI bisa buat)"
+          placeholder="Judul rapat (opsional)"
           placeholderTextColor="rgba(255,255,255,0.38)"
           style={styles.metaInput}
         />
@@ -461,7 +480,16 @@ export function RecordingScreen({
         />
       </View>
 
+      {/* Folder Selector (works cleanly even with 0 folders!) */}
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.folderScroll} contentContainerStyle={{ gap: 6 }}>
+        <TouchableOpacity
+          onPress={() => setFolderId('')}
+          style={[styles.folderPill, folderId === '' && styles.folderPillInbox]}
+        >
+          <Text style={[styles.folderPillText, folderId === '' && { color: '#0A0A0A', fontWeight: '900' }]}>
+            Tanpa Folder
+          </Text>
+        </TouchableOpacity>
         {folders.map((f) => {
           const active = f.id === folderId;
           return (
@@ -494,7 +522,6 @@ export function RecordingScreen({
         ))}
       </View>
 
-      {/* Speaker switcher (only shown for live manual tagging) */}
       {engine === 'live-stt' && (
         <View style={styles.speakerRow}>
           <Text style={styles.speakerLabel}>Pembicara:</Text>
@@ -517,25 +544,23 @@ export function RecordingScreen({
         </View>
       )}
 
-      <Text style={styles.noteBanner}>{statusNote}</Text>
+      <Text style={styles.noteBanner}>{processingLabel || statusNote}</Text>
 
-      {/* Feed */}
+      {/* Live Transcript Stream */}
       <ScrollView style={styles.feed} contentContainerStyle={{ gap: 9 }}>
         {segments.length === 0 && !partialText ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyTitle}>
               {phase === 'recording'
-                ? engine === 'gemini-audio'
-                  ? 'Gemini AI siap mengolah audio ini...'
-                  : 'Menunggu ucapanmu...'
-                : engine === 'gemini-audio'
-                ? 'Mode Gemini AI (Rekomendasi)'
-                : 'Transkrip masih kosong.'}
+                ? engine === 'live-stt'
+                  ? 'Silakan bicara — kata-katamu muncul langsung!'
+                  : 'Merekam audio utuh...'
+                : 'Siap memulai notulensi baru.'}
             </Text>
             <Text style={styles.emptySub}>
-              {engine === 'gemini-audio'
-                ? 'Merekam suara asli dengan utuh lalu Gemini otomatis mentranskrip campur Indo + Jawa Ngoko + Kromo, memisahkan P1/P2, dan menarik Keputusan Akhir.'
-                : 'Ucapkan kalimat Indonesia, Jawa Ngoko, atau Jawa Kromo — teks otomatis muncul & ditag warna.'}
+              {engine === 'live-stt'
+                ? 'Mode Live + Gemini langsung menampilkan teks saat bicara, lalu Gemini merapikan terjemahan & Keputusan Akhir saat Stop.'
+                : 'Mode Gemini Audio merekam suara asli tanpa terpotong lalu memproses semuanya saat Stop.'}
             </Text>
           </View>
         ) : (
@@ -572,7 +597,7 @@ export function RecordingScreen({
           </TouchableOpacity>
         ) : (
           <>
-            <TouchableOpacity style={styles.pauseBtn} onPress={phase === 'recording' ? handlePause : handleStartOrResume}>
+            <TouchableOpacity style={styles.pauseBtn} onPress={phase === 'recording' ? handlePause : handleStartOrResume} disabled={processing}>
               <Text style={styles.pauseText}>{phase === 'recording' ? 'Pause' : 'Lanjut'}</Text>
             </TouchableOpacity>
 
@@ -580,26 +605,24 @@ export function RecordingScreen({
               {processing ? (
                 <ActivityIndicator color="#2B0D17" />
               ) : (
-                <Text style={styles.stopText}>
-                  {engine === 'gemini-audio' ? '✨ Stop & Olah Gemini' : 'Stop & Crosscheck'}
-                </Text>
+                <Text style={styles.stopText}>Stop &amp; Olah</Text>
               )}
             </TouchableOpacity>
           </>
         )}
       </View>
 
-      {/* Settings Modal (Gemini primary + optional Groq/Backend) */}
+      {/* Settings Modal */}
       <Modal transparent visible={showSettings} animationType="fade" onRequestClose={() => setShowSettings(false)}>
         <View style={styles.modalOverlay}>
           <ScrollView contentContainerStyle={styles.modalScroll} keyboardShouldPersistTaps="handled">
             <View style={styles.modalCard}>
               <Text style={styles.modalTitle}>✨ Koneksi Google Gemini AI</Text>
               <Text style={styles.modalSub}>
-                Dapatkan API key gratis di <Text style={{ fontWeight: '900' }}>aistudio.google.com/apikey</Text>. Kunci disimpan aman hanya di HP kamu — dipakai untuk transkrip Indo + Ngoko + Kromo, pisah pembicara, rangkuman, dan Keputusan Akhir!
+                Buat API key gratis di <Text style={{ fontWeight: '900' }}>aistudio.google.com/apikey</Text>. Kunci disimpan lokal hanya di HP kamu.
               </Text>
 
-              <Text style={styles.fieldLabel}>Google Gemini API Key (Rekomendasi)</Text>
+              <Text style={styles.fieldLabel}>Google Gemini API Key</Text>
               <TextInput
                 value={geminiDraft}
                 onChangeText={setGeminiDraft}
@@ -677,6 +700,7 @@ const styles = StyleSheet.create({
   metaInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7, fontSize: 12, fontWeight: '700', color: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   folderScroll: { marginTop: 8, maxHeight: 32 },
   folderPill: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', backgroundColor: 'rgba(255,255,255,0.06)' },
+  folderPillInbox: { backgroundColor: '#FFE66D', borderColor: '#FFFFFF' },
   folderPillText: { color: 'rgba(255,255,255,0.75)', fontSize: 11, fontWeight: '700' },
   waveBox: { height: 68, marginTop: 10, backgroundColor: '#101A15', borderRadius: 20, borderWidth: 1, borderColor: 'rgba(45,106,79,0.5)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 12 },
   bar: { width: 5, borderRadius: 99 },
@@ -690,7 +714,7 @@ const styles = StyleSheet.create({
   noteBanner: { color: '#FFE66D', fontSize: 11, textAlign: 'center', marginTop: 6, fontWeight: '600' },
   feed: { flex: 1, marginTop: 8 },
   emptyCard: { borderRadius: 20, borderWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(255,255,255,0.2)', padding: 18, alignItems: 'center' },
-  emptyTitle: { color: 'rgba(255,255,255,0.86)', fontSize: 13, fontWeight: '800' },
+  emptyTitle: { color: 'rgba(255,255,255,0.86)', fontSize: 13, fontWeight: '800', textAlign: 'center' },
   emptySub: { color: 'rgba(255,255,255,0.5)', fontSize: 11.5, textAlign: 'center', marginTop: 4, lineHeight: 16 },
   card: { borderRadius: 18, padding: 11, borderWidth: 1 },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 4 },

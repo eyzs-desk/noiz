@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
-export type MobileRoute = 'home' | 'saved' | 'record' | 'chats' | 'result';
+export type MobileRoute = 'saved' | 'record' | 'result';
 
 interface Props {
   active: MobileRoute;
@@ -9,14 +9,12 @@ interface Props {
 }
 
 const ITEMS: Array<{ route: MobileRoute; glyph: string; label: string }> = [
-  { route: 'home', glyph: '📅', label: 'Today' },
-  { route: 'saved', glyph: '📁', label: 'Saved' },
+  { route: 'saved', glyph: '📁', label: 'Folder' },
   { route: 'record', glyph: '🎙', label: 'Rekam' },
-  { route: 'chats', glyph: '💬', label: 'Chats' },
+  { route: 'result', glyph: '✓', label: 'Notulen' },
 ];
 
 export function MobileFloatingNav({ active, onNavigate }: Props) {
-  const onResult = active === 'result';
   return (
     <View style={styles.wrap} pointerEvents="box-none">
       <View style={styles.pill}>
@@ -31,19 +29,11 @@ export function MobileFloatingNav({ active, onNavigate }: Props) {
               accessibilityLabel={item.label}
             >
               <Text style={[styles.glyph, isOn && styles.glyphActive]}>{item.glyph}</Text>
+              <Text style={[styles.label, isOn && styles.labelActive]}>{item.label}</Text>
             </TouchableOpacity>
           );
         })}
       </View>
-
-      <TouchableOpacity
-        onPress={() => onNavigate('result')}
-        activeOpacity={0.85}
-        style={[styles.resultBtn, onResult && styles.resultActive]}
-        accessibilityLabel="Hasil dan Crosscheck"
-      >
-        <Text style={[styles.resultIcon, onResult && styles.resultIconActive]}>✓</Text>
-      </TouchableOpacity>
     </View>
   );
 }
@@ -54,19 +44,16 @@ const styles = StyleSheet.create({
     bottom: 20,
     left: 0,
     right: 0,
-    flexDirection: 'row',
-    justifyContent: 'center',
     alignItems: 'center',
-    gap: 10,
   },
   pill: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#FFFFFF',
     borderRadius: 999,
-    paddingHorizontal: 10,
+    paddingHorizontal: 8,
     paddingVertical: 7,
-    gap: 4,
+    gap: 6,
     shadowColor: '#000',
     shadowOpacity: 0.16,
     shadowRadius: 18,
@@ -74,36 +61,19 @@ const styles = StyleSheet.create({
     elevation: 10,
   },
   btn: {
-    height: 42,
-    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 44,
+    paddingHorizontal: 18,
     borderRadius: 999,
     justifyContent: 'center',
-    alignItems: 'center',
   },
   btnActive: {
     backgroundColor: '#0A0A0A',
   },
-  glyph: { fontSize: 17, opacity: 0.45 },
-  glyphActive: { opacity: 1 },
-  resultBtn: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    borderWidth: 3,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#FFE66D',
-    shadowColor: '#000',
-    shadowOpacity: 0.16,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 9,
-  },
-  resultActive: {
-    backgroundColor: '#0A0A0A',
-    borderColor: '#0A0A0A',
-  },
-  resultIcon: { fontSize: 22, fontWeight: '900', color: '#2B2300' },
-  resultIconActive: { color: '#FFE66D' },
+  glyph: { fontSize: 16, opacity: 0.55 },
+  glyphActive: { opacity: 1, color: '#FFE66D' },
+  label: { fontSize: 12.5, fontWeight: '800', color: 'rgba(10,10,10,0.55)' },
+  labelActive: { color: '#FFFFFF' },
 });

@@ -2,18 +2,13 @@ import './global.css';
 import React, { useEffect, useState } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import {
-  SEED_FOLDERS,
-  type MeetingFolder,
-  type MeetingRecord,
-} from '@noiz/shared';
+import type { MeetingFolder, MeetingRecord } from '@noiz/shared';
 import { SplashScreen } from './src/screens/SplashScreen';
-import { HomeScreen } from './src/screens/HomeScreen';
 import { SavedScreen } from './src/screens/SavedScreen';
 import { RecordingScreen } from './src/screens/RecordingScreen';
-import { ChatsScreen } from './src/screens/ChatsScreen';
 import { ResultScreen } from './src/screens/ResultScreen';
 import { MobileFloatingNav, type MobileRoute } from './src/components/MobileFloatingNav';
+import { releaseAllMicResources } from './src/services/micManager';
 import {
   computeFolderCounts,
   DEFAULT_SETTINGS,
@@ -25,15 +20,13 @@ import {
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [route, setRoute] = useState<MobileRoute>('saved');
-  const [folders, setFolders] = useState<MeetingFolder[]>(() =>
-    SEED_FOLDERS.map((f) => ({ ...f, itemCount: 0 }))
-  );
+  const [folders, setFolders] = useState<MeetingFolder[]>([]);
   const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
   const [settings, setSettings] = useState<NoizSettings>(DEFAULT_SETTINGS);
-  const [selectedFolderForRecord, setSelectedFolderForRecord] = useState<string>(
-    SEED_FOLDERS[0].id
-  );
+  const [selectedFolderForRecord, setSelectedFolderForRecord] = useState<string>('');
   const [activeMeetingId, setActiveMeetingId] = useState<string | null>(null);
+  // Incrementing sessionKey guarantees a completely fresh 00:00:00 Record screen every time!
+  const [recordSessionKey, setRecordSessionKey] = useState(0);
 
   useEffect(() => {
     loadStore().then((data) => {
@@ -41,7 +34,6 @@ export default function App() {
       setMeetings(data.meetings);
       setSettings(data.settings);
       if (data.meetings.length > 0) setActiveMeetingId(data.meetings[0].id);
-      if (data.folders.length > 0) setSelectedFolderForRecord(data.folders[0].id);
     });
   }, []);
 
@@ -55,6 +47,22 @@ export default function App() {
     setMeetings(nextMeetings);
     setSettings(nextSettings);
     saveStore({ folders: synced, meetings: nextMeetings, settings: nextSettings });
+  };
+
+  const goRecordFresh = (targetFolderId = '') => {
+    releaseAllMicResources().catch(() => {});
+    setSelectedFolderForRecord(targetFolderId);
+    setRecordSessionKey((k) => k + 1);
+    setRoute('record');
+  };
+
+  const handleNavigate = (next: MobileRoute) => {
+    if (next === 'record') {
+      goRecordFresh('');
+      return;
+    }
+    releaseAllMicResources().catch(() => {});
+    setRoute(next);
   };
 
   const handleCreateFolder = (folder: Omit<MeetingFolder, 'itemCount'>) => {
@@ -71,10 +79,8 @@ export default function App() {
   };
 
   const handleDeleteFolder = (id: string) => {
-    if (folders.length <= 1) return;
     const remaining = folders.filter((f) => f.id !== id);
-    const fallbackId = remaining[0].id;
-    const moved = meetings.map((m) => (m.folderId === id ? { ...m, folderId: fallbackId } : m));
+    const moved = meetings.map((m) => (m.folderId === id ? { ...m, folderId: '' } : m));
     persist(remaining, moved);
   };
 
@@ -98,7 +104,7 @@ export default function App() {
     if (remaining.length === 0) setRoute('saved');
   };
 
-  const activeMeeting = meetings.find((m) => m.id === activeMeetingId) ?? meetings[0] ?? null;
+  const activeMeeting = meetings.find((m) => m.id === activeMeetingId) ?? null;
 
   if (showSplash) {
     return (
@@ -111,8 +117,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <StatusBar style={route === 'home' || route === 'record' ? 'light' : 'dark'} />
-      {route === 'home' && <HomeScreen onNavigate={setRoute} />}
+      <StatusBar style={route === 'record' ? 'light' : 'dark'} />
       {route === 'saved' && (
         <SavedScreen
           folders={folders}
@@ -125,15 +130,12 @@ export default function App() {
             setRoute('result');
           }}
           onDeleteMeeting={handleDeleteMeeting}
-          onRecordIntoFolder={(fid) => {
-            setSelectedFolderForRecord(fid);
-            setRoute('record');
-          }}
+          onRecordIntoFolder={(fid) => goRecordFresh(fid)}
         />
       )}
-      {route === 'chats' && <ChatsScreen onNavigate={setRoute} />}
       {route === 'record' && (
         <RecordingScreen
+          key={recordSessionKey}
           folders={folders}
           defaultFolderId={selectedFolderForRecord}
           settings={settings}
@@ -149,11 +151,12 @@ export default function App() {
           onSaveSettings={(next) => persist(folders, meetings, next)}
           onUpdateMeeting={handleUpdateMeeting}
           onDeleteMeeting={handleDeleteMeeting}
-          onStartRecord={() => setRoute('record')}
+          onStartRecord={() => goRecordFresh(activeMeeting?.folderId || '')}
+          onGoFolders={() => setRoute('saved')}
         />
       )}
 
-      <MobileFloatingNav active={route} onNavigate={setRoute} />
+      <MobileFloatingNav active={route} onNavigate={handleNavigate} />
     </SafeAreaProvider>
   );
 }

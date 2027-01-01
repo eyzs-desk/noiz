@@ -41,6 +41,7 @@ interface Props {
   onUpdateMeeting: (meeting: MeetingRecord) => void;
   onDeleteMeeting: (id: string) => void;
   onStartRecord: () => void;
+  onGoFolders: () => void;
 }
 
 export function ResultScreen({
@@ -51,6 +52,7 @@ export function ResultScreen({
   onUpdateMeeting,
   onDeleteMeeting,
   onStartRecord,
+  onGoFolders,
 }: Props) {
   const [meeting, setMeeting] = useState<MeetingRecord | null>(incoming);
   const [tab, setTab] = useState<'crosscheck' | 'transkrip' | 'notulen'>(
@@ -59,9 +61,11 @@ export function ResultScreen({
   const [summarizing, setSummarizing] = useState(false);
   const [showKeyModal, setShowKeyModal] = useState(false);
   const [keyDraft, setKeyDraft] = useState(settings.geminiApiKey || '');
+  const [justSaved, setJustSaved] = useState(false);
 
   useEffect(() => {
     setMeeting(incoming);
+    setJustSaved(false);
     if (incoming) {
       setTab(incoming.notulen.crosschecked === false ? 'crosscheck' : 'notulen');
     }
@@ -83,10 +87,10 @@ export function ResultScreen({
         <View style={styles.emptyWrap}>
           <Text style={styles.emptyBig}>Belum ada notulen</Text>
           <Text style={styles.emptyDesc}>
-            Rekam rapat pertamamu atau buka salah satu rekaman dari tab Saved.
+            Rekam rapat pertamamu atau buka salah satu rekaman dari tab Folder.
           </Text>
           <TouchableOpacity style={styles.goRecordBtn} onPress={onStartRecord}>
-            <Text style={styles.goRecordText}>🎙 Mulai Rekam</Text>
+            <Text style={styles.goRecordText}>🎙 Buat Notulen Baru</Text>
           </TouchableOpacity>
         </View>
       </GridPaperBg>
@@ -184,6 +188,7 @@ export function ResultScreen({
         },
       });
       setTab('notulen');
+      if (markFinal) setJustSaved(true);
     } catch (e) {
       Alert.alert(
         'Gagal Menghubungi Gemini',
@@ -216,6 +221,7 @@ export function ResultScreen({
       notulen: { ...rebuilt, crosschecked: true },
     });
     setTab('notulen');
+    setJustSaved(true);
   };
 
   const toggleTodo = (id: string) => {
@@ -251,12 +257,37 @@ export function ResultScreen({
               {meeting.date} • {meeting.duration}
             </Text>
           </View>
+          <TouchableOpacity style={styles.newNoteBtn} onPress={onStartRecord}>
+            <Text style={styles.newNoteText}>+ Baru</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.trashBtn} onPress={confirmDelete}>
             <Text style={styles.trashText}>🗑</Text>
           </TouchableOpacity>
         </View>
 
+        {justSaved && (
+          <View style={styles.savedBanner}>
+            <Text style={styles.savedBannerTitle}>✓ Notulen berhasil disimpan!</Text>
+            <View style={styles.savedBannerRow}>
+              <TouchableOpacity style={styles.savedNewBtn} onPress={onStartRecord}>
+                <Text style={styles.savedNewText}>🎙 Buat Notulen Baru</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.savedFolderBtn} onPress={onGoFolders}>
+                <Text style={styles.savedFolderText}>📁 Lihat Folder</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }} contentContainerStyle={{ gap: 6 }}>
+          <TouchableOpacity
+            onPress={() => moveFolder('')}
+            style={[styles.folderChip, !meeting.folderId && { backgroundColor: '#FFE66D', borderColor: '#0A0A0A' }]}
+          >
+            <Text style={[styles.folderChipText, !meeting.folderId && { fontWeight: '900' }]}>
+              Tanpa Folder
+            </Text>
+          </TouchableOpacity>
           {folders.map((f) => {
             const on = meeting.folderId === f.id;
             return (
@@ -553,6 +584,15 @@ const styles = StyleSheet.create({
   sub: { fontSize: 12, fontWeight: '700', color: 'rgba(10,10,10,0.55)', marginTop: 2 },
   trashBtn: { width: 40, height: 40, borderRadius: 20, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
   trashText: { fontSize: 17 },
+  newNoteBtn: { backgroundColor: '#0A0A0A', borderRadius: 999, paddingHorizontal: 14, paddingVertical: 10 },
+  newNoteText: { color: '#FFE66D', fontSize: 12, fontWeight: '900' },
+  savedBanner: { marginTop: 12, backgroundColor: '#E5F8E8', borderRadius: 22, padding: 14, borderWidth: 1.5, borderColor: '#6BCB77' },
+  savedBannerTitle: { fontSize: 13.5, fontWeight: '900', color: '#0C2B14', marginBottom: 10 },
+  savedBannerRow: { flexDirection: 'row', gap: 8 },
+  savedNewBtn: { flex: 1.15, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
+  savedNewText: { color: '#FFE66D', fontSize: 12, fontWeight: '900' },
+  savedFolderBtn: { flex: 1, backgroundColor: '#FFFFFF', borderRadius: 999, paddingVertical: 11, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(10,10,10,0.14)' },
+  savedFolderText: { color: '#0A0A0A', fontSize: 12, fontWeight: '900' },
   folderChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
   folderChipText: { fontSize: 11, fontWeight: '700', color: '#0A0A0A' },
   actions: { flexDirection: 'row', gap: 10, marginTop: 12 },

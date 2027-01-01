@@ -1,5 +1,5 @@
 import * as FileSystem from 'expo-file-system';
-import { SEED_FOLDERS, type MeetingFolder, type MeetingRecord } from '@noiz/shared';
+import type { MeetingFolder, MeetingRecord } from '@noiz/shared';
 
 export interface NoizSettings {
   geminiApiKey: string;
@@ -16,7 +16,8 @@ export interface NoizStoreData {
   settings: NoizSettings;
 }
 
-const STORE_PATH = `${FileSystem.documentDirectory}noiz-store-v2.json`;
+const OLD_STORE_PATH = `${FileSystem.documentDirectory}noiz-store-v2.json`;
+const STORE_PATH = `${FileSystem.documentDirectory}noiz-store-v3.json`;
 
 export const DEFAULT_SETTINGS: NoizSettings = {
   geminiApiKey: '',
@@ -27,18 +28,15 @@ export const DEFAULT_SETTINGS: NoizSettings = {
   autoSpeakerSwitch: true,
 };
 
-// Initial folders start with itemCount = 0 — counts are ALWAYS computed from real saved meetings!
-function makeInitialFolders(): MeetingFolder[] {
-  return SEED_FOLDERS.map((f) => ({ ...f, itemCount: 0 }));
-}
-
 export function computeFolderCounts(
   folders: MeetingFolder[],
   meetings: MeetingRecord[]
 ): MeetingFolder[] {
   const counts: Record<string, number> = {};
   for (const m of meetings) {
-    counts[m.folderId] = (counts[m.folderId] ?? 0) + 1;
+    if (m.folderId) {
+      counts[m.folderId] = (counts[m.folderId] ?? 0) + 1;
+    }
   }
   return folders.map((f) => ({
     ...f,
@@ -50,19 +48,37 @@ export async function loadStore(): Promise<NoizStoreData> {
   try {
     const info = await FileSystem.getInfoAsync(STORE_PATH);
     if (!info.exists) {
+      // Fresh v3 store starts EMPTY (no cluttered pre-made folders!),
+      // while politely migrating any saved API keys from v2 so user doesn't have to re-paste them.
+      let migratedSettings: NoizSettings = { ...DEFAULT_SETTINGS };
+      try {
+        const oldInfo = await FileSystem.getInfoAsync(OLD_STORE_PATH);
+        if (oldInfo.exists) {
+          const oldRaw = await FileSystem.readAsStringAsync(OLD_STORE_PATH);
+          const oldParsed = JSON.parse(oldRaw) as Partial<NoizStoreData>;
+          if (oldParsed.settings) {
+            migratedSettings = {
+              ...DEFAULT_SETTINGS,
+              ...oldParsed.settings,
+            };
+          }
+        }
+      } catch {
+        // ignore migration error
+      }
+
       const fresh: NoizStoreData = {
-        folders: makeInitialFolders(),
+        folders: [],
         meetings: [],
-        settings: DEFAULT_SETTINGS,
+        settings: migratedSettings,
       };
       await saveStore(fresh);
       return fresh;
     }
+
     const raw = await FileSystem.readAsStringAsync(STORE_PATH);
     const parsed = JSON.parse(raw) as Partial<NoizStoreData>;
-    const folders = Array.isArray(parsed.folders) && parsed.folders.length > 0
-      ? parsed.folders
-      : makeInitialFolders();
+    const folders = Array.isArray(parsed.folders) ? parsed.folders : [];
     const meetings = Array.isArray(parsed.meetings) ? parsed.meetings : [];
     const settings: NoizSettings = {
       ...DEFAULT_SETTINGS,
@@ -75,7 +91,7 @@ export async function loadStore(): Promise<NoizStoreData> {
     };
   } catch {
     return {
-      folders: makeInitialFolders(),
+      folders: [],
       meetings: [],
       settings: DEFAULT_SETTINGS,
     };
