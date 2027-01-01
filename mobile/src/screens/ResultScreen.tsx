@@ -1,12 +1,24 @@
-import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useMemo, useState } from 'react';
 import {
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import {
+  buildOfflineNotulen,
   DEFAULT_KOP_SURAT,
+  getSpeakerColor,
+  glossToIndoBaku,
   LANG_META,
+  type LangTag,
   type MeetingRecord,
   type NotulenTemplate,
 } from '@noiz/shared';
 import { GridPaperBg } from '../components/GridPaperBg';
+import { MobileInitialBadge } from '../components/MobileInitialBadge';
 import { exportNotulenPdf, shareToWhatsApp } from '../services/export';
 
 const TEMPLATE_OPTS: Array<{ key: NotulenTemplate; label: string }> = [
@@ -15,11 +27,78 @@ const TEMPLATE_OPTS: Array<{ key: NotulenTemplate; label: string }> = [
   { key: 'instansi', label: 'Kop Surat' },
 ];
 
-export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
-  const [tab, setTab] = useState<'transkrip' | 'notulen'>('notulen');
-  const [template, setTemplate] = useState<NotulenTemplate>(meeting.notulen.template ?? 'umum');
-  const [todos, setTodos] = useState(meeting.notulen.todoList);
+export function ResultScreen({ meeting: initialMeeting }: { meeting: MeetingRecord }) {
+  const [meeting, setMeeting] = useState<MeetingRecord>(initialMeeting);
+  const [tab, setTab] = useState<'crosscheck' | 'transkrip' | 'notulen'>(
+    initialMeeting.notulen.crosschecked === false ? 'crosscheck' : 'notulen'
+  );
+  const [template, setTemplate] = useState<NotulenTemplate>(
+    initialMeeting.notulen.template ?? 'umum'
+  );
+  const [todos, setTodos] = useState(initialMeeting.notulen.todoList);
   const kop = meeting.notulen.kopSurat ?? DEFAULT_KOP_SURAT;
+
+  const speakerSlots = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const seg of meeting.segments) {
+      const key = seg.speakerId || seg.speaker;
+      if (!map.has(key)) map.set(key, seg.speaker);
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [meeting.segments]);
+
+  const renameSpeaker = (slotId: string, oldName: string, newName: string) => {
+    const nextSegments = meeting.segments.map((seg) =>
+      (seg.speakerId || seg.speaker) === slotId ? { ...seg, speaker: newName } : seg
+    );
+    setTodos((prev) => prev.map((t) => (t.owner === oldName ? { ...t, owner: newName } : t)));
+    setMeeting((prev) => ({
+      ...prev,
+      segments: nextSegments,
+      notulen: {
+        ...prev.notulen,
+        peserta: Array.from(new Set(nextSegments.map((s) => s.speaker.trim() || 'Pembicara'))),
+        crosschecked: false,
+      },
+    }));
+  };
+
+  const updateSegmentText = (id: string, text: string) => {
+    setMeeting((prev) => ({
+      ...prev,
+      segments: prev.segments.map((s) =>
+        s.id === id ? { ...s, text, translationIndo: glossToIndoBaku(text), verified: true } : s
+      ),
+    }));
+  };
+
+  const updateSegmentTag = (id: string, tag: LangTag) => {
+    setMeeting((prev) => ({
+      ...prev,
+      segments: prev.segments.map((s) => (s.id === id ? { ...s, tag, verified: true } : s)),
+    }));
+  };
+
+  const finalizeCrosscheck = () => {
+    const cleanSegments = meeting.segments.map((s) => ({
+      ...s,
+      speaker: s.speaker.trim() || 'Pembicara',
+      verified: true,
+    }));
+    const rebuilt = buildOfflineNotulen(meeting.notulen.judul, cleanSegments, {
+      date: meeting.notulen.tanggal,
+      location: meeting.notulen.lokasi,
+      template,
+      kopSurat: kop,
+    });
+    setTodos(rebuilt.todoList);
+    setMeeting((prev) => ({
+      ...prev,
+      segments: cleanSegments,
+      notulen: { ...rebuilt, crosschecked: true },
+    }));
+    setTab('notulen');
+  };
 
   const toggleTodo = (id: string) => {
     setTodos((prev) => prev.map((t) => (t.id === id ? { ...t, done: !t.done } : t)));
@@ -37,10 +116,20 @@ export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
   return (
     <GridPaperBg>
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <Text style={styles.title}>Hasil Notulen</Text>
-        <Text style={styles.sub}>{meeting.date} • {meeting.duration}</Text>
+        <View style={styles.headerRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.title}>Hasil Notulen</Text>
+            <Text style={styles.sub}>
+              {meeting.date} • {meeting.duration}
+            </Text>
+          </View>
+          {meeting.notulen.crosschecked ? (
+            <View style={styles.finalPill}>
+              <Text style={styles.finalText}>✓ Final</Text>
+            </View>
+          ) : null}
+        </View>
 
-        {/* Export actions: Export PDF / Share WA */}
         <View style={styles.actions}>
           <TouchableOpacity style={styles.pdfBtn} onPress={() => exportNotulenPdf(currentMeeting)}>
             <Text style={styles.pdfText}>
@@ -52,30 +141,22 @@ export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
           </TouchableOpacity>
         </View>
 
-        {/* Template Switcher: Umum / Komunitas / Kop Surat */}
-        <View style={styles.tplRow}>
-          {TEMPLATE_OPTS.map((opt) => {
-            const active = template === opt.key;
-            return (
-              <TouchableOpacity
-                key={opt.key}
-                style={[styles.tplBtn, active && styles.tplActive]}
-                onPress={() => setTemplate(opt.key)}
-              >
-                <Text style={[styles.tplText, active && styles.tplTextActive]}>{opt.label}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
-
-        {/* 2 Tabs */}
+        {/* 3 Tabs: Crosscheck | Transkrip | Notulen */}
         <View style={styles.tabs}>
+          <TouchableOpacity
+            style={[styles.tabBtn, tab === 'crosscheck' && styles.tabCrosscheck]}
+            onPress={() => setTab('crosscheck')}
+          >
+            <Text style={[styles.tabText, tab === 'crosscheck' && styles.tabTextDark]}>
+              Crosscheck
+            </Text>
+          </TouchableOpacity>
           <TouchableOpacity
             style={[styles.tabBtn, tab === 'transkrip' && styles.tabActive]}
             onPress={() => setTab('transkrip')}
           >
             <Text style={[styles.tabText, tab === 'transkrip' && styles.tabTextActive]}>
-              Transkrip Asli
+              Transkrip
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -83,19 +164,90 @@ export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
             onPress={() => setTab('notulen')}
           >
             <Text style={[styles.tabText, tab === 'notulen' && styles.tabTextActive]}>
-              Notulen Rapi
+              Notulen
             </Text>
           </TouchableOpacity>
         </View>
 
-        {tab === 'transkrip' ? (
+        {/* TAB 1: MODE CROSSCHECK */}
+        {tab === 'crosscheck' && (
           <View style={styles.stack}>
+            <View style={styles.mapCard}>
+              <Text style={styles.mapTitle}>Ganti Inisial → Nama Asli</Text>
+              <Text style={styles.mapSub}>
+                Ubah label P1/P2 ke nama sebenarnya. Semua baris &amp; peserta ikut otomatis berubah.
+              </Text>
+              {speakerSlots.map((slot) => {
+                const col = getSpeakerColor(slot.id);
+                return (
+                  <View key={slot.id} style={styles.mapRow}>
+                    <MobileInitialBadge name={slot.name} bg={col.bg} textColor={col.text} size={36} />
+                    <TextInput
+                      value={slot.name}
+                      onChangeText={(txt) => renameSpeaker(slot.id, slot.name, txt)}
+                      placeholder="Ketik nama asli..."
+                      style={styles.mapInput}
+                    />
+                  </View>
+                );
+              })}
+            </View>
+
             {meeting.segments.map((seg) => {
-              const meta = LANG_META[seg.tag];
+              const col = getSpeakerColor(seg.speakerId || seg.speaker);
               return (
                 <View key={seg.id} style={styles.card}>
                   <View style={styles.rowTop}>
-                    <Text style={styles.speaker}>{seg.speaker}</Text>
+                    <View style={styles.rowSpeaker}>
+                      <MobileInitialBadge name={seg.speaker} bg={col.bg} textColor={col.text} size={30} />
+                      <Text style={styles.speaker}>{seg.speaker}</Text>
+                    </View>
+                    <View style={styles.tagSwitch}>
+                      {(['KROMO', 'NGOKO', 'INDO'] as const).map((t) => (
+                        <TouchableOpacity
+                          key={t}
+                          onPress={() => updateSegmentTag(seg.id, t)}
+                          style={[
+                            styles.miniTag,
+                            { backgroundColor: LANG_META[t].color, opacity: seg.tag === t ? 1 : 0.35 },
+                          ]}
+                        >
+                          <Text style={[styles.miniTagText, { color: LANG_META[t].textColor }]}>
+                            {t[0]}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                  <TextInput
+                    multiline
+                    value={seg.text}
+                    onChangeText={(txt) => updateSegmentText(seg.id, txt)}
+                    style={styles.editBox}
+                  />
+                </View>
+              );
+            })}
+
+            <TouchableOpacity style={styles.finalBtn} onPress={finalizeCrosscheck}>
+              <Text style={styles.finalBtnText}>✓ Fix &amp; Finalkan Notulen</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* TAB 2: Transkrip Asli */}
+        {tab === 'transkrip' && (
+          <View style={styles.stack}>
+            {meeting.segments.map((seg) => {
+              const meta = LANG_META[seg.tag];
+              const col = getSpeakerColor(seg.speakerId || seg.speaker);
+              return (
+                <View key={seg.id} style={styles.card}>
+                  <View style={styles.rowTop}>
+                    <View style={styles.rowSpeaker}>
+                      <MobileInitialBadge name={seg.speaker} bg={col.bg} textColor={col.text} size={34} />
+                      <Text style={styles.speaker}>{seg.speaker}</Text>
+                    </View>
                     <View style={[styles.tagPill, { backgroundColor: meta.color }]}>
                       <Text style={[styles.tagText, { color: meta.textColor }]}>[{seg.tag}]</Text>
                     </View>
@@ -108,41 +260,70 @@ export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
               );
             })}
           </View>
-        ) : (
-          <View style={styles.card}>
-            {template === 'instansi' && (
-              <View style={styles.kop}>
-                <Text style={styles.kopSmall}>{kop.subJudul}</Text>
-                <Text style={styles.kopBig}>{kop.namaOrganisasi}</Text>
-                <Text style={styles.kopAddr}>{kop.alamat}</Text>
-              </View>
-            )}
-            <Text style={styles.notulenTitle}>{meeting.notulen.judul}</Text>
-            <Text style={styles.sectionTitle}>Peserta</Text>
-            <Text style={styles.bodyText}>{meeting.notulen.peserta.join(', ')}</Text>
+        )}
 
-            <Text style={styles.sectionTitle}>Keputusan &amp; Poin Utama</Text>
-            {meeting.notulen.keputusan.map((k, idx) => (
-              <Text key={idx} style={styles.bullet}>
-                {idx + 1}. {k}
-              </Text>
-            ))}
+        {/* TAB 3: Notulen Rapi */}
+        {tab === 'notulen' && (
+          <>
+            <View style={styles.tplRow}>
+              {TEMPLATE_OPTS.map((opt) => {
+                const active = template === opt.key;
+                return (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[styles.tplBtn, active && styles.tplActive]}
+                    onPress={() => setTemplate(opt.key)}
+                  >
+                    <Text style={[styles.tplText, active && styles.tplTextActive]}>{opt.label}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
 
-            <Text style={styles.sectionTitle}>To-Do List</Text>
-            {todos.map((t) => (
-              <TouchableOpacity
-                key={t.id}
-                style={[styles.todo, t.done && styles.todoDone]}
-                onPress={() => toggleTodo(t.id)}
-              >
-                <Text style={styles.todoMark}>{t.done ? '☑' : '☐'}</Text>
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.todoTask, t.done && styles.strike]}>{t.task}</Text>
-                  <Text style={styles.todoMeta}>{t.owner} • {t.due}</Text>
+            <View style={styles.card}>
+              {template === 'instansi' && (
+                <View style={styles.kop}>
+                  <Text style={styles.kopSmall}>{kop.subJudul}</Text>
+                  <Text style={styles.kopBig}>{kop.namaOrganisasi}</Text>
+                  <Text style={styles.kopAddr}>{kop.alamat}</Text>
                 </View>
-              </TouchableOpacity>
-            ))}
-          </View>
+              )}
+              <Text style={styles.notulenTitle}>{meeting.notulen.judul}</Text>
+              <Text style={styles.sectionTitle}>Peserta</Text>
+              <View style={styles.pesertaWrap}>
+                {meeting.notulen.peserta.map((p) => (
+                  <View key={p} style={styles.pesertaPill}>
+                    <MobileInitialBadge name={p} size={22} />
+                    <Text style={styles.pesertaText}>{p}</Text>
+                  </View>
+                ))}
+              </View>
+
+              <Text style={styles.sectionTitle}>Keputusan &amp; Poin Utama</Text>
+              {meeting.notulen.keputusan.map((k, idx) => (
+                <Text key={idx} style={styles.bullet}>
+                  {idx + 1}. {k}
+                </Text>
+              ))}
+
+              <Text style={styles.sectionTitle}>To-Do List</Text>
+              {todos.map((t) => (
+                <TouchableOpacity
+                  key={t.id}
+                  style={[styles.todo, t.done && styles.todoDone]}
+                  onPress={() => toggleTodo(t.id)}
+                >
+                  <Text style={styles.todoMark}>{t.done ? '☑' : '☐'}</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.todoTask, t.done && styles.strike]}>{t.task}</Text>
+                    <Text style={styles.todoMeta}>
+                      {t.owner} • {t.due}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
         )}
       </ScrollView>
     </GridPaperBg>
@@ -150,14 +331,24 @@ export function ResultScreen({ meeting }: { meeting: MeetingRecord }) {
 }
 
 const styles = StyleSheet.create({
-  scroll: { paddingTop: 52, paddingHorizontal: 18, paddingBottom: 112 },
-  title: { fontSize: 34, fontWeight: '900', color: '#0A0A0A' },
+  scroll: { paddingTop: 50, paddingHorizontal: 18, paddingBottom: 112 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  title: { fontSize: 32, fontWeight: '900', color: '#0A0A0A' },
   sub: { fontSize: 12, fontWeight: '700', color: 'rgba(10,10,10,0.55)', marginTop: 2 },
+  finalPill: { backgroundColor: '#6BCB77', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 },
+  finalText: { fontSize: 11, fontWeight: '900', color: '#0C2B14' },
   actions: { flexDirection: 'row', gap: 10, marginTop: 14 },
   pdfBtn: { flex: 1, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
   pdfText: { color: '#FFE66D', fontSize: 12, fontWeight: '900' },
   waBtn: { flex: 1, backgroundColor: '#6BCB77', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
   waText: { color: '#0C2B14', fontSize: 12, fontWeight: '900' },
+  tabs: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 999, padding: 5, marginTop: 14 },
+  tabBtn: { flex: 1, borderRadius: 999, paddingVertical: 10, alignItems: 'center' },
+  tabCrosscheck: { backgroundColor: '#FF6B9D' },
+  tabActive: { backgroundColor: '#0A0A0A' },
+  tabText: { fontSize: 12, fontWeight: '800', color: 'rgba(10,10,10,0.55)' },
+  tabTextDark: { color: '#2B0D17', fontWeight: '900' },
+  tabTextActive: { color: '#FFFFFF' },
   tplRow: { flexDirection: 'row', gap: 8, marginTop: 12 },
   tplBtn: {
     flex: 1,
@@ -171,25 +362,60 @@ const styles = StyleSheet.create({
   tplActive: { backgroundColor: '#FFE66D', borderColor: '#0A0A0A' },
   tplText: { fontSize: 11, fontWeight: '800', color: 'rgba(10,10,10,0.6)' },
   tplTextActive: { color: '#2B2300' },
-  tabs: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 999, padding: 5, marginTop: 14 },
-  tabBtn: { flex: 1, borderRadius: 999, paddingVertical: 11, alignItems: 'center' },
-  tabActive: { backgroundColor: '#0A0A0A' },
-  tabText: { fontSize: 13, fontWeight: '800', color: 'rgba(10,10,10,0.55)' },
-  tabTextActive: { color: '#FFFFFF' },
-  stack: { gap: 12, marginTop: 16 },
+  stack: { gap: 12, marginTop: 14 },
+  mapCard: {
+    backgroundColor: '#FEFAE0',
+    borderRadius: 24,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(10,10,10,0.1)',
+  },
+  mapTitle: { fontSize: 16, fontWeight: '900', color: '#0A0A0A' },
+  mapSub: { fontSize: 11.5, color: 'rgba(10,10,10,0.6)', marginTop: 2, marginBottom: 10 },
+  mapRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 8,
+    marginTop: 7,
+  },
+  mapInput: { flex: 1, fontSize: 14, fontWeight: '800', color: '#0A0A0A' },
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 26,
-    padding: 18,
-    marginTop: 14,
+    borderRadius: 24,
+    padding: 16,
+    marginTop: 4,
     shadowColor: '#000',
     shadowOpacity: 0.08,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 4 },
     elevation: 3,
   },
-  rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+  rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  rowSpeaker: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   speaker: { fontSize: 14, fontWeight: '900', color: '#0A0A0A' },
+  tagSwitch: { flexDirection: 'row', gap: 4 },
+  miniTag: { width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  miniTagText: { fontSize: 10, fontWeight: '900' },
+  editBox: {
+    backgroundColor: '#FAF8F2',
+    borderRadius: 14,
+    padding: 10,
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: '#0A0A0A',
+    minHeight: 54,
+  },
+  finalBtn: {
+    marginTop: 6,
+    backgroundColor: '#0A0A0A',
+    borderRadius: 999,
+    paddingVertical: 15,
+    alignItems: 'center',
+  },
+  finalBtnText: { color: '#FFE66D', fontSize: 14, fontWeight: '900' },
   tagPill: { borderRadius: 999, paddingHorizontal: 9, paddingVertical: 3 },
   tagText: { fontSize: 10, fontWeight: '900' },
   bodyText: { fontSize: 13.5, lineHeight: 20, color: '#1F1F1F', fontWeight: '600' },
@@ -199,7 +425,19 @@ const styles = StyleSheet.create({
   kopBig: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 2 },
   kopAddr: { fontSize: 10, color: '#666', marginTop: 2 },
   notulenTitle: { fontSize: 18, fontWeight: '900', color: '#0A0A0A', marginBottom: 10 },
-  sectionTitle: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 14, marginBottom: 5 },
+  sectionTitle: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 14, marginBottom: 6 },
+  pesertaWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  pesertaPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#FAF8F2',
+    borderRadius: 999,
+    paddingVertical: 4,
+    paddingLeft: 4,
+    paddingRight: 10,
+  },
+  pesertaText: { fontSize: 12, fontWeight: '700', color: '#0A0A0A' },
   bullet: { fontSize: 13, lineHeight: 19, color: '#222', marginBottom: 4 },
   todo: { flexDirection: 'row', gap: 10, backgroundColor: '#FAF8F2', padding: 12, borderRadius: 16, marginTop: 8 },
   todoDone: { backgroundColor: '#E5F8E8' },

@@ -13,13 +13,19 @@ export interface KopSuratConfig {
 
 export interface TranscriptSegment {
   id: string;
+  /** Stable speaker slot id (e.g. "speaker-1") so renaming propagates cleanly during crosscheck */
+  speakerId: string;
+  /** Display name — starts as "Pembicara 1", editable in Crosscheck mode */
   speaker: string;
-  avatarKey: 'mbah-roo' | 'jordan' | 'dennis' | 'ai' | 'molly';
+  /** Legacy optional key kept for backward compatibility */
+  avatarKey?: 'mbah-roo' | 'jordan' | 'dennis' | 'ai' | 'molly';
   timestamp: string;
   text: string;
   tag: LangTag;
   matchedWords: string[];
   translationIndo?: string;
+  /** Flag set once user reviews/confirms this segment in Crosscheck */
+  verified?: boolean;
 }
 
 export interface TodoItem {
@@ -46,6 +52,7 @@ export interface NotulenSummary {
     INDO: number;
   };
   kopSurat?: KopSuratConfig;
+  crosschecked?: boolean;
 }
 
 export interface MeetingFolder {
@@ -56,18 +63,9 @@ export interface MeetingFolder {
   color: string;
   tabColor: string;
   textColor: string;
-  badgeIcon:
-    | 'avatar-mbah-roo'
-    | 'avatar-jordan'
-    | 'avatar-dennis'
-    | 'avatar-ai'
-    | 'avatar-molly'
-    | 'frog'
-    | 'mic'
-    | 'notebook'
-    | 'scooter'
-    | 'esteh'
-    | 'cassette';
+  badgeInitials: string;
+  badgeBg: string;
+  badgeText: string;
   peekingCards: {
     title: string;
     subtitle: string;
@@ -82,13 +80,15 @@ export interface MeetingFolder {
 export interface ChatBubbleItem {
   id: string;
   sender: string;
+  initials: string;
+  avatarBg: string;
+  avatarText: string;
   role: string;
   langBadge: LangTag | 'AI' | 'CAMPUR';
   time: string;
   message: string;
   color: string;
   textColor: string;
-  avatar: string;
   unread?: number;
   tailSide: 'left' | 'right';
   sticker?: 'cassette' | 'worm' | 'frog' | 'mic' | 'esteh';
@@ -103,7 +103,7 @@ export interface MeetingRecord {
   duration: string;
   location: string;
   audioUrl?: string;
-  source: 'online-groq' | 'offline-whisper' | 'demo';
+  source: 'online-groq' | 'offline-whisper' | 'live-stt' | 'demo';
   segments: TranscriptSegment[];
   notulen: NotulenSummary;
 }

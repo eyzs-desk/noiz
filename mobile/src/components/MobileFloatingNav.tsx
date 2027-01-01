@@ -1,6 +1,5 @@
 import React from 'react';
-import { Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { MOBILE_ASSETS } from '../assetsMap';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 
 export type MobileRoute = 'home' | 'saved' | 'record' | 'chats' | 'result';
 
@@ -17,6 +16,7 @@ const ITEMS: Array<{ route: MobileRoute; glyph: string; label: string }> = [
 ];
 
 export function MobileFloatingNav({ active, onNavigate }: Props) {
+  const onResult = active === 'result';
   return (
     <View style={styles.wrap} pointerEvents="box-none">
       <View style={styles.pill}>
@@ -39,10 +39,10 @@ export function MobileFloatingNav({ active, onNavigate }: Props) {
       <TouchableOpacity
         onPress={() => onNavigate('result')}
         activeOpacity={0.85}
-        style={[styles.avatarWrap, active === 'result' && styles.avatarActive]}
-        accessibilityLabel="Hasil Notulen"
+        style={[styles.resultBtn, onResult && styles.resultActive]}
+        accessibilityLabel="Hasil dan Crosscheck"
       >
-        <Image source={MOBILE_ASSETS.avatars.molly} style={styles.avatar} />
+        <Text style={[styles.resultIcon, onResult && styles.resultIconActive]}>✓</Text>
       </TouchableOpacity>
     </View>
   );
@@ -85,13 +85,14 @@ const styles = StyleSheet.create({
   },
   glyph: { fontSize: 17, opacity: 0.45 },
   glyphActive: { opacity: 1 },
-  avatarWrap: {
+  resultBtn: {
     width: 52,
     height: 52,
     borderRadius: 26,
     borderWidth: 3,
     borderColor: '#FFFFFF',
-    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: '#FFE66D',
     shadowColor: '#000',
     shadowOpacity: 0.16,
@@ -99,8 +100,10 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     elevation: 9,
   },
-  avatarActive: {
+  resultActive: {
+    backgroundColor: '#0A0A0A',
     borderColor: '#0A0A0A',
   },
-  avatar: { width: '100%', height: '100%' },
+  resultIcon: { fontSize: 22, fontWeight: '900', color: '#2B2300' },
+  resultIconActive: { color: '#FFE66D' },
 });

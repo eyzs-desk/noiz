@@ -21,8 +21,10 @@ export interface TranscribeSyncResult {
 
 function loadOptionalModule<T = Record<string, unknown>>(moduleName: string): T | null {
   try {
-    // Dynamic lookup prevents Metro from failing bundle when optional native packages are omitted
-    const g = globalThis as unknown as { __non_webpack_require__?: (m: string) => T; require?: (m: string) => T };
+    const g = globalThis as unknown as {
+      __non_webpack_require__?: (m: string) => T;
+      require?: (m: string) => T;
+    };
     const dynRequire = g.__non_webpack_require__ || g.require;
     if (typeof dynRequire === 'function') {
       return dynRequire(moduleName);
@@ -35,9 +37,9 @@ function loadOptionalModule<T = Record<string, unknown>>(moduleName: string): T 
 
 async function checkIsOnline(): Promise<boolean> {
   try {
-    const netinfo = loadOptionalModule<{ fetch?: () => Promise<{ isConnected?: boolean; isInternetReachable?: boolean | null }> }>(
-      '@react-native-community/netinfo'
-    );
+    const netinfo = loadOptionalModule<{
+      fetch?: () => Promise<{ isConnected?: boolean; isInternetReachable?: boolean | null }>;
+    }>('@react-native-community/netinfo');
     if (netinfo?.fetch) {
       const state = await netinfo.fetch();
       return Boolean(state.isConnected && state.isInternetReachable !== false);
@@ -52,34 +54,30 @@ async function checkIsOnline(): Promise<boolean> {
   }
 }
 
-/**
- * Local Whisper.cpp offline fallback via whisper.rn.
- * Requires ggml-small.bin or ggml-base.bin placed in app documentDirectory/models/.
- */
 async function runOfflineWhisperCpp(
   audioUri: string | null,
   fallbackSegments: TranscriptSegment[]
 ): Promise<TranscriptSegment[]> {
   if (!audioUri) return fallbackSegments;
-
   try {
     const modelPath = `${FileSystem.documentDirectory}models/ggml-base.bin`;
     const info = await FileSystem.getInfoAsync(modelPath);
-    if (!info.exists) {
-      return fallbackSegments;
-    }
+    if (!info.exists) return fallbackSegments;
+
     const whisperMod = loadOptionalModule<{
       initWhisper?: (opts: { filePath: string }) => Promise<{
-        transcribe: (uri: string, opts: { language: string; prompt: string }) => { promise: Promise<{ result?: string }> };
+        transcribe: (
+          uri: string,
+          opts: { language: string; prompt: string }
+        ) => { promise: Promise<{ result?: string }> };
       }>;
     }>('whisper.rn');
-    if (!whisperMod?.initWhisper) {
-      return fallbackSegments;
-    }
+    if (!whisperMod?.initWhisper) return fallbackSegments;
+
     const context = await whisperMod.initWhisper({ filePath: modelPath });
     const { promise } = context.transcribe(audioUri, {
       language: 'id',
-      prompt: `Rapat atau diskusi campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. Kosakata: ${MANDATORY_DICTIONARY.join(', ')}`,
+      prompt: `Rapat campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. Kosakata: ${MANDATORY_DICTIONARY.join(', ')}`,
     });
     const result = await promise;
     const rawLines: string[] = String(result?.result || '')
@@ -93,13 +91,14 @@ async function runOfflineWhisperCpp(
       const cls = classifySentence(line);
       return {
         id: `offline-${Date.now()}-${i}`,
-        speaker: ['Mbah Roo', 'Jordan', 'Dennis', 'Molly'][i % 4],
-        avatarKey: (['mbah-roo', 'jordan', 'dennis', 'molly'][i % 4]) as TranscriptSegment['avatarKey'],
+        speakerId: 'speaker-1',
+        speaker: 'Pembicara 1',
         timestamp: `00:0${Math.min(i, 9)}:15`,
         text: line,
         tag: cls.tag,
         matchedWords: cls.matchedWords,
         translationIndo: glossToIndoBaku(line),
+        verified: false,
       };
     });
   } catch {
@@ -107,18 +106,15 @@ async function runOfflineWhisperCpp(
   }
 }
 
-/**
- * Main sync entrypoint:
- * - If online: POST multipart audio to NEXT_PUBLIC_API_URL/api/transcribe -> /api/notulen
- * - Else: Run local Whisper.cpp offline fallback + @noiz/shared dictionary classifier
- */
 export async function syncAndProcessMeeting(params: {
   title: string;
+  location?: string;
   duration: string;
   audioUri: string | null;
   liveSegments: TranscriptSegment[];
 }): Promise<TranscribeSyncResult> {
   const online = await checkIsOnline();
+  const location = params.location || 'Offline / Tatap Muka';
 
   if (online) {
     try {
@@ -130,7 +126,9 @@ export async function syncAndProcessMeeting(params: {
           type: 'audio/m4a',
         } as unknown as Blob);
       }
-      formData.append('text', params.liveSegments.map((s) => s.text).join('\n'));
+      if (params.liveSegments.length > 0) {
+        formData.append('text', params.liveSegments.map((s) => s.text).join('\n'));
+      }
 
       const trRes = await fetch(`${API_BASE}/api/transcribe`, {
         method: 'POST',
@@ -138,46 +136,69 @@ export async function syncAndProcessMeeting(params: {
       });
       const trData = await trRes.json();
 
-      if (trData?.ok && Array.isArray(trData.segments)) {
+      if (trData?.ok && Array.isArray(trData.segments) && trData.segments.length > 0) {
+        const segmentsToUse =
+          params.liveSegments.length > 0 ? params.liveSegments : trData.segments;
         const ntRes = await fetch(`${API_BASE}/api/notulen`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: params.title,
+            location,
             duration: params.duration,
             audioUrl: trData.audioUrl,
-            segments: trData.segments,
+            segments: segmentsToUse,
           }),
         });
         const ntData = await ntRes.json();
         if (ntData?.ok && ntData?.meeting) {
           return {
             mode: 'online-groq',
-            segments: trData.segments,
-            meeting: ntData.meeting,
+            segments: segmentsToUse,
+            meeting: {
+              ...ntData.meeting,
+              notulen: { ...ntData.meeting.notulen, crosschecked: false },
+            },
           };
         }
       }
     } catch {
-      // Fall through cleanly to offline Whisper.cpp pipeline
+      // fall through cleanly to offline flow
     }
   }
 
   const offlineSegments = await runOfflineWhisperCpp(params.audioUri, params.liveSegments);
-  const notulen = buildOfflineNotulen(params.title, offlineSegments);
+  const segments =
+    offlineSegments.length > 0
+      ? offlineSegments
+      : [
+          {
+            id: `draft-${Date.now()}`,
+            speakerId: 'speaker-1',
+            speaker: 'Pembicara 1',
+            timestamp: '00:00:00',
+            text: '(Audio tersimpan offline. Ketik/tempel hasil transkrip di sini lalu ganti nama pembicara di Mode Crosscheck.)',
+            tag: 'INDO' as const,
+            matchedWords: [],
+            translationIndo: '',
+            verified: false,
+          },
+        ];
+
+  const notulen = buildOfflineNotulen(params.title, segments, { location });
   return {
     mode: 'offline-whisper',
-    segments: offlineSegments,
+    segments,
     meeting: {
       id: `offline-${Date.now()}`,
       folderId: 'rekaman-audio',
       title: params.title,
       date: notulen.tanggal,
       duration: params.duration,
-      location: notulen.lokasi,
+      location,
       source: 'offline-whisper',
-      segments: offlineSegments,
-      notulen,
+      segments,
+      notulen: { ...notulen, crosschecked: false },
     },
   };
 }

@@ -3,15 +3,8 @@ import { Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'rea
 import { SEED_CHATS } from '@noiz/shared';
 import { GridPaperBg } from '../components/GridPaperBg';
 import { MOBILE_ASSETS } from '../assetsMap';
+import { MobileInitialBadge } from '../components/MobileInitialBadge';
 import type { MobileRoute } from '../components/MobileFloatingNav';
-
-const CHAT_AVATARS = [
-  MOBILE_ASSETS.avatars['mbah-roo'],
-  MOBILE_ASSETS.avatars.jordan,
-  MOBILE_ASSETS.avatars.dennis,
-  MOBILE_ASSETS.avatars.ai,
-  MOBILE_ASSETS.avatars.molly,
-];
 
 export function ChatsScreen({ onNavigate }: { onNavigate: (route: MobileRoute) => void }) {
   return (
@@ -21,16 +14,25 @@ export function ChatsScreen({ onNavigate }: { onNavigate: (route: MobileRoute) =
           <Text style={styles.title}>Chats</Text>
           <Text style={styles.count}>{SEED_CHATS.length} chats</Text>
         </View>
+        <Text style={styles.hint}>
+          Profil memakai inisial otomatis (P1, P2, P3, AI). Ganti ke nama asli di Mode Crosscheck.
+        </Text>
 
         <View style={styles.list}>
-          {SEED_CHATS.map((chat, i) => (
+          {SEED_CHATS.map((chat) => (
             <TouchableOpacity
               key={chat.id}
               activeOpacity={0.9}
               onPress={() => onNavigate('result')}
               style={[styles.bubble, { backgroundColor: chat.color }]}
             >
-              <Image source={CHAT_AVATARS[i % CHAT_AVATARS.length]} style={styles.avatar} />
+              <MobileInitialBadge
+                name={chat.sender}
+                initials={chat.initials}
+                bg={chat.avatarBg}
+                textColor={chat.avatarText}
+                size={52}
+              />
               <View style={styles.body}>
                 <View style={styles.topRow}>
                   <Text style={[styles.sender, { color: chat.textColor }]}>{chat.sender}</Text>
@@ -65,7 +67,8 @@ const styles = StyleSheet.create({
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   title: { fontSize: 44, fontWeight: '900', color: '#0A0A0A', letterSpacing: -1.6 },
   count: { fontSize: 15, fontWeight: '700', color: '#0A0A0A' },
-  list: { marginTop: 22, gap: 14 },
+  hint: { fontSize: 12, fontWeight: '600', color: 'rgba(10,10,10,0.55)', marginTop: 4 },
+  list: { marginTop: 18, gap: 14 },
   bubble: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -79,7 +82,6 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     elevation: 5,
   },
-  avatar: { width: 52, height: 52, borderRadius: 26, borderWidth: 2, borderColor: '#FFFFFF' },
   body: { flex: 1 },
   topRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   sender: { fontSize: 16, fontWeight: '900' },

@@ -6,6 +6,7 @@ import { SlidersHorizontal } from 'lucide-react';
 import { SEED_CHATS } from '@noiz/shared';
 import { FloatingNav } from '@/components/FloatingNav';
 import { ClayWormSticker } from '@/components/ClayWormSticker';
+import { InitialBadge } from '@/components/InitialBadge';
 
 export default function ChatsPage() {
   const [filter, setFilter] = useState<'ALL' | 'KROMO' | 'NGOKO' | 'INDO'>('ALL');
@@ -18,7 +19,6 @@ export default function ChatsPage() {
   return (
     <main className="bg-grid-paper min-h-screen pb-32">
       <div className="mx-auto max-w-xl px-5 pt-7 sm:px-7 sm:pt-10">
-        {/* Exact Reference Header: "Chats" chunky black left + "5 chats" + beige filter button right */}
         <header className="flex items-center justify-between">
           <h1 className="font-display text-[48px] font-bold leading-none tracking-[-0.03em] text-[#0A0A0A] sm:text-[58px]">
             Chats
@@ -42,7 +42,14 @@ export default function ChatsPage() {
           </div>
         </header>
 
-        {/* Subtle active language indicator pill when filtered */}
+        <p className="mt-2 text-xs font-semibold text-black/50">
+          Profil memakai inisial otomatis (`P1`, `P2`, `P3`, `AI`). Nama asli bisa diganti saat{' '}
+          <Link href="/result?tab=crosscheck" className="font-bold text-[#0A0A0A] underline">
+            Mode Crosscheck
+          </Link>
+          .
+        </p>
+
         {filter !== 'ALL' && (
           <div className="mt-3 flex items-center gap-2">
             <span className="rounded-full bg-[#0A0A0A] px-3 py-1 text-[11px] font-bold text-white">
@@ -58,27 +65,24 @@ export default function ChatsPage() {
           </div>
         )}
 
-        {/* Stacked Colorful Organic Speech Bubbles — 100% Chats Reference Visual Parity! */}
-        <section aria-label="Daftar obrolan per bahasa" className="mt-7 space-y-5">
+        <section aria-label="Daftar obrolan per bahasa" className="mt-6 space-y-5">
           {visibleChats.map((chat) => (
             <Link
               key={chat.id}
-              href={`/result?id=${encodeURIComponent(chat.meetingId)}`}
+              href={`/result?tab=crosscheck&id=${encodeURIComponent(chat.meetingId)}`}
               className={`chat-bubble-shape group relative flex items-center gap-4 px-5 py-5 transition-transform duration-200 hover:-translate-y-1 hover:scale-[1.01] sm:px-6 sm:py-6 ${
                 chat.tailSide === 'right' ? 'chat-bubble-tail-right' : 'chat-bubble-tail-left'
               }`}
               style={{ backgroundColor: chat.color, color: chat.textColor }}
             >
-              {/* Circular avatar on left */}
-              <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-full border-[2.5px] border-white/80 bg-white shadow-sm sm:h-16 sm:w-16">
-                <img
-                  src={chat.avatar}
-                  alt={chat.sender}
-                  className="h-full w-full object-cover"
-                />
-              </div>
+              <InitialBadge
+                name={chat.sender}
+                initials={chat.initials}
+                bg={chat.avatarBg}
+                textColor={chat.avatarText}
+                size="lg"
+              />
 
-              {/* Sender + timestamp + color-coded message */}
               <div className="min-w-0 flex-1 pr-2">
                 <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
                   <h2 className="font-display text-[19px] font-bold leading-tight tracking-tight">
@@ -94,14 +98,12 @@ export default function ChatsPage() {
                 </p>
               </div>
 
-              {/* Unread circular black badge matching reference (1, 2) */}
               {chat.unread && (
                 <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0A0A0A] text-[12px] font-extrabold text-white shadow-sm">
                   {chat.unread}
                 </div>
               )}
 
-              {/* Playful overlapping stickers matching reference! */}
               {chat.sticker === 'cassette' && (
                 <img
                   src="/assets/sticker-cassette.png"

@@ -338,7 +338,7 @@ export function buildOfflineNotulen(
     nomorSurat: template === 'instansi' ? '005 / 001 / 2027' : undefined,
     tanggal,
     lokasi,
-    peserta: peserta.length > 0 ? peserta : ['Mbah Roo', 'Jordan', 'Dennis', 'Molly'],
+    peserta: peserta.length > 0 ? peserta : ['Pembicara 1'],
     ringkasan: `Rapat "${title}" berlangsung di ${lokasi} dengan campuran bahasa Kromo Alus (${stats.KROMO} segmen), Ngoko (${stats.NGOKO} segmen), dan Bahasa Indonesia (${stats.INDO} segmen). Seluruh poin pembahasan telah dirangkum menjadi Bahasa Indonesia baku beserta tindak lanjut.`,
     keputusan: keputusan.slice(0, 5),
     todoList: todoList.slice(0, 5),

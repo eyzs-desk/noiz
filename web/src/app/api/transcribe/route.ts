@@ -13,20 +13,6 @@ export const maxDuration = 60;
 
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
-const DEFAULT_DEMO_LINES = [
-  'Kulo nyuwun tulung panjenengan sami ngecek proposal klien dinten niki, matur nuwun sanget.',
-  'Rek, arek-arek desain wes siap revisi landing page. Piye aset fotone, durung di-upload ta?',
-  'Berdasarkan timeline Q1 2027, uji coba beta dimulai hari Sabtu pukul 09.00 WIB.',
-  'Cak, engko link notulen tak share nang grup WA bareng checklist rilis!',
-];
-
-const DEMO_SPEAKERS: Array<{ speaker: string; avatarKey: TranscriptSegment['avatarKey'] }> = [
-  { speaker: 'Mbah Roo', avatarKey: 'mbah-roo' },
-  { speaker: 'Jordan', avatarKey: 'jordan' },
-  { speaker: 'Dennis', avatarKey: 'dennis' },
-  { speaker: 'Molly', avatarKey: 'molly' },
-];
-
 export async function POST(req: Request) {
   try {
     const contentType = req.headers.get('content-type') || '';
@@ -35,7 +21,7 @@ export async function POST(req: Request) {
 
     let audioUrl: string | null = null;
     let rawText = '';
-    let provider: 'groq-whisper' | 'text-classifier' | 'demo-fallback' = 'demo-fallback';
+    let provider: 'groq-whisper' | 'text-classifier' | 'no-stt-configured' = 'no-stt-configured';
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await req.formData();
@@ -64,7 +50,7 @@ export async function POST(req: Request) {
           groqForm.append('response_format', 'verbose_json');
           groqForm.append(
             'prompt',
-            `Rapat atau diskusi dalam campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus (kerja, kuliah, komunitas, UMKM, atau organisasi). Kosakata umum: ${MANDATORY_DICTIONARY.join(', ')}.`
+            `Rapat atau diskusi dalam campuran Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. Kosakata umum: ${MANDATORY_DICTIONARY.join(', ')}.`
           );
 
           const groqRes = await fetch(GROQ_WHISPER_URL, {
@@ -87,15 +73,13 @@ export async function POST(req: Request) {
           rawText = providedText.trim();
           provider = 'text-classifier';
         } else {
-          rawText = DEFAULT_DEMO_LINES.join('\n');
-          provider = 'demo-fallback';
+          // Honest empty response instead of returning fake demo text as user speech!
+          rawText = '';
+          provider = 'no-stt-configured';
         }
       } else if (typeof providedText === 'string' && providedText.trim()) {
         rawText = providedText.trim();
         provider = 'text-classifier';
-      } else {
-        rawText = DEFAULT_DEMO_LINES.join('\n');
-        provider = 'demo-fallback';
       }
     } else {
       const body = (await req.json().catch(() => ({}))) as { text?: string; lines?: string[] };
@@ -105,27 +89,24 @@ export async function POST(req: Request) {
       } else if (typeof body.text === 'string' && body.text.trim()) {
         rawText = body.text.trim();
         provider = 'text-classifier';
-      } else {
-        rawText = DEFAULT_DEMO_LINES.join('\n');
-        provider = 'demo-fallback';
       }
     }
 
-    const tagged = tagTranscriptText(rawText);
+    const tagged = rawText ? tagTranscriptText(rawText) : [];
     const segments: TranscriptSegment[] = tagged.map((item, idx) => {
-      const actor = DEMO_SPEAKERS[idx % DEMO_SPEAKERS.length];
       const cls = classifySentence(item.text);
-      const mins = Math.floor((idx * 42) / 60);
-      const secs = (idx * 42) % 60;
+      const mins = Math.floor((idx * 25) / 60);
+      const secs = (idx * 25) % 60;
       return {
         id: `seg-${Date.now()}-${idx + 1}`,
-        speaker: actor.speaker,
-        avatarKey: actor.avatarKey,
+        speakerId: 'speaker-1',
+        speaker: 'Pembicara 1',
         timestamp: `00:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
         text: item.text,
         tag: cls.tag,
         matchedWords: cls.matchedWords,
         translationIndo: glossToIndoBaku(item.text),
+        verified: false,
       };
     });
 
@@ -134,6 +115,10 @@ export async function POST(req: Request) {
     return NextResponse.json({
       ok: true,
       provider,
+      message:
+        provider === 'no-stt-configured' && !rawText
+          ? 'Audio diterima, namun GROQ_API_KEY belum diset di server. Gunakan live transkrip browser atau tambahkan GROQ_API_KEY.'
+          : undefined,
       languagesSupported: ['id-ID', 'jv-ID-ngoko', 'jv-ID-kromo'],
       audioUrl,
       rawText,

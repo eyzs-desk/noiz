@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { CalendarDays, FolderHeart, Mic, MessageCircle } from 'lucide-react';
+import { CalendarDays, FolderHeart, Mic, MessageCircle, FileCheck2 } from 'lucide-react';
 
 const NAV_ITEMS = [
   { href: '/today', label: 'Today', icon: CalendarDays },
@@ -13,6 +13,7 @@ const NAV_ITEMS = [
 
 export function FloatingNav({ dark = false }: { dark?: boolean }) {
   const pathname = usePathname();
+  const onResult = pathname.startsWith('/result');
 
   return (
     <div className="no-print fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 px-3">
@@ -48,20 +49,18 @@ export function FloatingNav({ dark = false }: { dark?: boolean }) {
         })}
       </nav>
 
-      {/* Circular profile/result avatar matching right side of floating pill in reference */}
+      {/* Initials/Result shortcut pill instead of random portrait photo */}
       <Link
         href="/result"
-        title="Hasil Notulen & Export PDF Desa"
-        className={`group relative flex h-[56px] w-[56px] shrink-0 items-center justify-center overflow-hidden rounded-full border-[3px] bg-[#FFE66D] shadow-nav transition-transform hover:scale-105 ${
-          pathname.startsWith('/result') ? 'border-[#0A0A0A] ring-2 ring-[#FF6B9D]' : 'border-white'
+        title="Hasil & Crosscheck Notulen"
+        className={`flex h-[56px] w-[56px] shrink-0 items-center justify-center rounded-full border-[3px] font-display text-sm font-bold shadow-nav transition-transform hover:scale-105 ${
+          onResult
+            ? 'border-[#0A0A0A] bg-[#0A0A0A] text-[#FFE66D]'
+            : 'border-white bg-[#FFE66D] text-[#2B2300]'
         }`}
       >
-        <img
-          src="/assets/avatar-molly.jpg"
-          alt="Notulen Molly"
-          className="h-full w-full object-cover"
-        />
-        <span className="sr-only">Hasil Notulen</span>
+        <FileCheck2 className="h-5 w-5" strokeWidth={2.4} />
+        <span className="sr-only">Hasil &amp; Crosscheck Notulen</span>
       </Link>
     </div>
   );

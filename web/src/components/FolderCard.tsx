@@ -2,20 +2,6 @@
 
 import type { MeetingFolder } from '@noiz/shared';
 
-const BADGE_SRC: Record<MeetingFolder['badgeIcon'], string> = {
-  'avatar-mbah-roo': '/assets/avatar-mbah-roo.jpg',
-  'avatar-jordan': '/assets/avatar-jordan.jpg',
-  'avatar-dennis': '/assets/avatar-dennis.jpg',
-  'avatar-ai': '/assets/avatar-ai.jpg',
-  'avatar-molly': '/assets/avatar-molly.jpg',
-  frog: '/assets/frog-listening.png',
-  mic: '/assets/sticker-mic.png',
-  notebook: '/assets/sticker-notebook.png',
-  scooter: '/assets/sticker-scooter.png',
-  esteh: '/assets/sticker-esteh.png',
-  cassette: '/assets/sticker-cassette.png',
-};
-
 interface FolderCardProps {
   folder: MeetingFolder;
   active?: boolean;
@@ -23,9 +9,6 @@ interface FolderCardProps {
 }
 
 export function FolderCard({ folder, active = false, onClick }: FolderCardProps) {
-  const badge = BADGE_SRC[folder.badgeIcon];
-  const isPhotoAvatar = folder.badgeIcon.startsWith('avatar-');
-
   return (
     <button
       type="button"
@@ -60,12 +43,14 @@ export function FolderCard({ folder, active = false, onClick }: FolderCardProps)
             <p className="mt-1 truncate text-[9px] font-bold leading-tight text-black/80">
               {card.title}
             </p>
-            <p className="truncate text-[8px] font-medium leading-tight text-black/50">{card.subtitle}</p>
+            <p className="truncate text-[8px] font-medium leading-tight text-black/50">
+              {card.subtitle}
+            </p>
           </div>
         ))}
       </div>
 
-      {/* Optional small frog mascot perched on the green Arsip Laren folder */}
+      {/* Optional small frog mascot perched on the green Arsip Utama folder */}
       {folder.hasFrogOverlay && (
         <img
           src="/assets/frog-listening.png"
@@ -81,7 +66,6 @@ export function FolderCard({ folder, active = false, onClick }: FolderCardProps)
         }`}
         style={{ backgroundColor: folder.color }}
       >
-        {/* Subtle top rim highlight */}
         <div className="pointer-events-none absolute inset-x-3 top-0 h-[1.5px] rounded-full bg-white/45" />
 
         <div className="flex items-end justify-between gap-2">
@@ -100,13 +84,12 @@ export function FolderCard({ folder, active = false, onClick }: FolderCardProps)
             </p>
           </div>
 
-          {/* Small circular avatar / sticker badge at bottom-right matching ref */}
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-white/85 bg-white/90 shadow-sm">
-            <img
-              src={badge}
-              alt={folder.name}
-              className={isPhotoAvatar ? 'h-full w-full object-cover' : 'h-6 w-6 object-contain'}
-            />
+          {/* Crisp initials badge at bottom-right */}
+          <div
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-white/85 font-display text-[11px] font-bold shadow-sm"
+            style={{ backgroundColor: folder.badgeBg, color: folder.badgeText }}
+          >
+            {folder.badgeInitials}
           </div>
         </div>
       </div>

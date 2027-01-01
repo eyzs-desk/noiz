@@ -74,8 +74,8 @@ export async function listMeetings(): Promise<MeetingRecord[]> {
       `;
       const segments: TranscriptSegment[] = segRes.rows.map((s) => ({
         id: s.id,
+        speakerId: s.avatar_key || s.speaker || 'speaker-1',
         speaker: s.speaker,
-        avatarKey: (s.avatar_key || 'mbah-roo') as TranscriptSegment['avatarKey'],
         timestamp: s.timestamp_label,
         tag: s.lang_tag,
         text: s.raw_text,

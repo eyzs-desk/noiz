@@ -57,13 +57,14 @@ export async function POST(req: Request) {
           const cls = classifySentence(clean);
           return {
             id: `seg-n-${Date.now()}-${i + 1}`,
-            speaker: ['Mbah Roo', 'Jordan', 'Dennis', 'Molly'][i % 4],
-            avatarKey: (['mbah-roo', 'jordan', 'dennis', 'molly'][i % 4]) as TranscriptSegment['avatarKey'],
+            speakerId: 'speaker-1',
+            speaker: 'Pembicara 1',
             timestamp: `00:0${Math.min(i, 9)}:10`,
             text: clean,
             tag: cls.tag,
             matchedWords: cls.matchedWords,
             translationIndo: glossToIndoBaku(clean),
+            verified: false,
           };
         });
     }
