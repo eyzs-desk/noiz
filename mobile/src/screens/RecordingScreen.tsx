@@ -24,11 +24,12 @@ import {
 } from '@noiz/shared';
 import { NoizSpeech } from '../services/nativeSpeech';
 import { processRecordedMeeting } from '../services/transcribe';
+import { DEFAULT_GEMINI_MODEL } from '../services/gemini';
 import type { NoizSettings } from '../services/storage';
 import { MobileInitialBadge } from '../components/MobileInitialBadge';
 
 type RecordPhase = 'idle' | 'recording' | 'paused';
-type EngineMode = 'live-stt' | 'groq-audio';
+type EngineMode = 'live-stt' | 'gemini-audio' | 'groq-audio';
 
 function fmt(sec: number) {
   const h = Math.floor(sec / 3600);
@@ -55,7 +56,9 @@ export function RecordingScreen({
   const [title, setTitle] = useState('');
   const [location, setLocation] = useState('');
   const [folderId, setFolderId] = useState(defaultFolderId || folders[0]?.id || 'kerja-kantor');
-  const [engine, setEngine] = useState<EngineMode>('live-stt');
+  const [engine, setEngine] = useState<EngineMode>(
+    settings.geminiApiKey?.trim() ? 'gemini-audio' : 'live-stt'
+  );
   const [lang, setLang] = useState<'id-ID' | 'jv-ID'>(settings.defaultLang || 'id-ID');
   const [phase, setPhase] = useState<RecordPhase>('idle');
   const [processing, setProcessing] = useState(false);
@@ -70,10 +73,14 @@ export function RecordingScreen({
   const [segments, setSegments] = useState<TranscriptSegment[]>([]);
   const [partialText, setPartialText] = useState('');
   const [statusNote, setStatusNote] = useState(
-    'Mode Live STT aktif — tekan Mulai Rekam lalu langsung bicara.'
+    settings.geminiApiKey?.trim()
+      ? 'Mode Gemini AI aktif — akurat untuk Indo + Ngoko + Kromo + Keputusan Akhir.'
+      : 'Live STT aktif. Tap ⚙️ untuk pasang Gemini AI Key (akurasi Jawa & rangkuman jauh lebih pintar!).'
   );
   const [showSettings, setShowSettings] = useState(false);
-  const [apiKeyDraft, setApiKeyDraft] = useState(settings.groqApiKey || '');
+  const [geminiDraft, setGeminiDraft] = useState(settings.geminiApiKey || '');
+  const [modelDraft, setModelDraft] = useState(settings.geminiModel || DEFAULT_GEMINI_MODEL);
+  const [groqDraft, setGroqDraft] = useState(settings.groqApiKey || '');
   const [apiUrlDraft, setApiUrlDraft] = useState(settings.apiBaseUrl || '');
 
   const secondsRef = useRef(0);
@@ -90,21 +97,16 @@ export function RecordingScreen({
     setFolderId(defaultFolderId || folders[0]?.id || 'kerja-kantor');
   }, [defaultFolderId, folders]);
 
-  // Subscribe to native Android SpeechRecognizer events
   useEffect(() => {
     if (!NoizSpeech.isSupported()) return;
 
-    const subPartial = NoizSpeech.onPartial(({ text }) => {
-      setPartialText(text);
-    });
-
+    const subPartial = NoizSpeech.onPartial(({ text }) => setPartialText(text));
     const subFinal = NoizSpeech.onFinal(({ text, pauseMs }) => {
       setPartialText('');
       const clean = (text || '').trim();
       if (!clean) return;
 
       let targetId = activeSpeakerRef.current;
-      // Gentle pause-based speaker change hint (user can fix anytime in Crosscheck)
       if (
         autoSwitchRef.current &&
         typeof pauseMs === 'number' &&
@@ -117,8 +119,7 @@ export function RecordingScreen({
         setActiveSpeakerId(targetId);
       }
 
-      const sp =
-        speakersRef.current.find((s) => s.id === targetId) ?? speakersRef.current[0];
+      const sp = speakersRef.current.find((s) => s.id === targetId) ?? speakersRef.current[0];
       const cls = classifySentence(clean);
       setSegments((prev) => [
         ...prev,
@@ -135,22 +136,16 @@ export function RecordingScreen({
         },
       ]);
     });
-
     const subRms = NoizSpeech.onRms(({ rms }) => {
-      // Android rmsdB is roughly -2 to 10
       liveRmsRef.current = Math.max(0.08, Math.min(1, (rms + 2) / 12));
     });
-
     const subStatus = NoizSpeech.onStatus(({ status }) => {
       if (status === 'listening') {
         setStatusNote('Mendengarkan... langsung bicara dalam Indo / Ngoko / Kromo.');
       }
     });
-
     const subError = NoizSpeech.onError(({ message }) => {
-      if (message && !message.includes('reset')) {
-        setStatusNote(message);
-      }
+      if (message && !message.includes('reset')) setStatusNote(message);
     });
 
     return () => {
@@ -163,14 +158,12 @@ export function RecordingScreen({
     };
   }, []);
 
-  // Timer counts ONLY while recording
   useEffect(() => {
     if (phase !== 'recording') return;
     const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
     return () => clearInterval(timer);
   }, [phase]);
 
-  // Real waveform animation from SpeechRecognizer RMS OR expo-av metering
   useEffect(() => {
     if (phase !== 'recording') {
       setBars(Array.from({ length: 24 }, () => 12));
@@ -178,7 +171,7 @@ export function RecordingScreen({
     }
     const wave = setInterval(async () => {
       let level = liveRmsRef.current;
-      if (engine === 'groq-audio' && recording) {
+      if (engine !== 'live-stt' && recording) {
         try {
           const st = await recording.getStatusAsync();
           if (st.isRecording && typeof st.metering === 'number') {
@@ -215,6 +208,14 @@ export function RecordingScreen({
     return perm.granted;
   };
 
+  const openSettingsModal = () => {
+    setGeminiDraft(settings.geminiApiKey || '');
+    setModelDraft(settings.geminiModel || DEFAULT_GEMINI_MODEL);
+    setGroqDraft(settings.groqApiKey || '');
+    setApiUrlDraft(settings.apiBaseUrl || '');
+    setShowSettings(true);
+  };
+
   const handleStartOrResume = async () => {
     const ok = await ensureMicPermission();
     if (!ok) {
@@ -222,12 +223,16 @@ export function RecordingScreen({
       return;
     }
 
+    if (engine === 'gemini-audio' && !settings.geminiApiKey?.trim()) {
+      openSettingsModal();
+      setStatusNote('Tempel Google Gemini API Key dulu (gratis di aistudio.google.com/apikey).');
+      return;
+    }
+
     if (engine === 'live-stt') {
       const avail = await NoizSpeech.isAvailable();
       if (!avail) {
-        setStatusNote(
-          'Layanan Google Speech tidak aktif di HP ini. Beralihlah ke mode Groq Audio (ikon ⚙️).'
-        );
+        setStatusNote('Google Speech tidak aktif. Pakai mode Gemini AI lewat ikon ⚙️.');
         return;
       }
       try {
@@ -240,11 +245,15 @@ export function RecordingScreen({
       return;
     }
 
-    // Groq Whisper Audio Mode (records real .m4a file)
+    // Audio recording mode (Gemini AI multimodal OR Groq Whisper)
     if (phase === 'paused' && recording) {
       await recording.startAsync().catch(() => {});
       setPhase('recording');
-      setStatusNote('Melanjutkan rekaman audio untuk Groq Whisper...');
+      setStatusNote(
+        engine === 'gemini-audio'
+          ? 'Melanjutkan rekaman untuk Gemini AI...'
+          : 'Melanjutkan rekaman untuk Groq Whisper...'
+      );
       return;
     }
     try {
@@ -256,9 +265,9 @@ export function RecordingScreen({
       setRecording(rec);
       setPhase('recording');
       setStatusNote(
-        settings.groqApiKey
-          ? 'Merekam audio — dikirim langsung ke Groq Whisper saat Stop.'
-          : 'Merekam audio — isi Groq API Key di ikon ⚙️ agar otomatis ditranskrip saat Stop.'
+        engine === 'gemini-audio'
+          ? 'Merekam audio asli — dikirim ke Gemini AI saat Stop (transkrip + rangkuman + keputusan!).'
+          : 'Merekam audio asli — dikirim ke Groq Whisper saat Stop.'
       );
     } catch {
       setStatusNote('Gagal membuka mikrofon untuk rekaman audio.');
@@ -273,7 +282,7 @@ export function RecordingScreen({
     } else if (recording) {
       await recording.pauseAsync().catch(() => {});
     }
-    setStatusNote('Dijeda. Tekan Lanjut untuk menyambung atau Stop & Crosscheck.');
+    setStatusNote('Dijeda. Tekan Lanjut atau Stop & Olah AI.');
   };
 
   const handleAddSpeaker = () => {
@@ -290,6 +299,11 @@ export function RecordingScreen({
 
     if (engine === 'live-stt') {
       await NoizSpeech.stop().catch(() => {});
+      setStatusNote(
+        settings.geminiApiKey?.trim()
+          ? 'Merangkum & mengambil Keputusan Akhir dengan Gemini AI...'
+          : 'Menyusun notulen...'
+      );
     } else if (recording) {
       try {
         await recording.stopAndUnloadAsync();
@@ -298,6 +312,11 @@ export function RecordingScreen({
         // ignore stop error
       }
       setRecording(null);
+      setStatusNote(
+        engine === 'gemini-audio'
+          ? 'Gemini AI sedang mendengarkan audio (Indo + Ngoko + Kromo) & merangkum keputusan...'
+          : 'Groq Whisper sedang mentranskrip audio...'
+      );
     }
 
     const result = await processRecordedMeeting({
@@ -308,6 +327,9 @@ export function RecordingScreen({
       audioUri,
       liveSegments: segments,
       lang,
+      preferredEngine: engine,
+      geminiApiKey: settings.geminiApiKey,
+      geminiModel: settings.geminiModel,
       groqApiKey: settings.groqApiKey,
       apiBaseUrl: settings.apiBaseUrl,
     });
@@ -318,32 +340,33 @@ export function RecordingScreen({
     if (result.segments.length === 0) {
       setStatusNote(
         result.notice ||
-          (engine === 'groq-audio' && !settings.groqApiKey
-            ? 'Masukkan Groq API Key gratis di ikon ⚙️ (atas kanan) atau gunakan mode Live STT untuk transkrip otomatis.'
-            : 'Belum ada ucapan yang tertangkap. Pastikan suara terdengar jelas lalu coba lagi.')
+          'Belum ada ucapan yang tertangkap. Pastikan suara terdengar jelas atau cek Gemini API Key di ⚙️.'
       );
       return;
     }
 
-    // Reset recording screen cleanly for the next session
     setSeconds(0);
     setSegments([]);
     onProcessed(result.meeting);
   };
 
   const saveSettings = () => {
+    const cleanGemini = geminiDraft.trim();
     onSaveSettings({
       ...settings,
-      groqApiKey: apiKeyDraft.trim(),
+      geminiApiKey: cleanGemini,
+      geminiModel: modelDraft.trim() || DEFAULT_GEMINI_MODEL,
+      groqApiKey: groqDraft.trim(),
       apiBaseUrl: apiUrlDraft.trim(),
       defaultLang: lang,
     });
+    if (cleanGemini) {
+      setEngine('gemini-audio');
+      setStatusNote('Gemini AI siap! Mode Gemini AI dipilih otomatis untuk akurasi Jawa + Keputusan Akhir.');
+    } else {
+      setStatusNote('Pengaturan disimpan.');
+    }
     setShowSettings(false);
-    setStatusNote(
-      apiKeyDraft.trim()
-        ? 'Groq API Key tersimpan di HP! Mode Groq Audio siap dipakai.'
-        : 'Pengaturan disimpan.'
-    );
   };
 
   return (
@@ -353,57 +376,71 @@ export function RecordingScreen({
         <Text style={styles.kicker}>
           {phase === 'idle' ? 'SIAP REKAM' : phase === 'recording' ? 'MEREKAM LIVE' : 'DIJEDA'}
         </Text>
-        <TouchableOpacity
-          style={styles.gearBtn}
-          onPress={() => {
-            setApiKeyDraft(settings.groqApiKey || '');
-            setApiUrlDraft(settings.apiBaseUrl || '');
-            setShowSettings(true);
-          }}
-        >
+        <TouchableOpacity style={styles.gearBtn} onPress={openSettingsModal}>
           <Text style={styles.gearText}>⚙️</Text>
         </TouchableOpacity>
       </View>
 
       <Text style={styles.timer}>{fmt(seconds)}</Text>
 
-      {/* Engine & Language Switcher */}
+      {/* Engine & Language Switcher: Gemini AI | Live STT | Groq */}
       <View style={styles.chipBar}>
+        <TouchableOpacity
+          disabled={phase !== 'idle'}
+          style={[styles.modeChip, engine === 'gemini-audio' && styles.modeChipGemini]}
+          onPress={() => {
+            setEngine('gemini-audio');
+            setStatusNote(
+              settings.geminiApiKey?.trim()
+                ? 'Mode Gemini AI aktif — akurat untuk Indo + Ngoko + Kromo + Keputusan Akhir!'
+                : 'Tap ⚙️ untuk tempel Gemini API Key gratis (aistudio.google.com/apikey).'
+            );
+          }}
+        >
+          <Text style={[styles.modeChipText, engine === 'gemini-audio' && styles.modeChipGeminiText]}>
+            ✨ Gemini AI
+          </Text>
+        </TouchableOpacity>
+
         <TouchableOpacity
           disabled={phase !== 'idle'}
           style={[styles.modeChip, engine === 'live-stt' && styles.modeChipOn]}
           onPress={() => {
             setEngine('live-stt');
-            setStatusNote('Mode Live STT aktif — tekan Mulai Rekam lalu langsung bicara.');
+            setStatusNote(
+              settings.geminiApiKey?.trim()
+                ? 'Live STT saat bicara + otomatis dirangkum Gemini saat Stop!'
+                : 'Mode Live STT aktif — tekan Mulai Rekam lalu langsung bicara.'
+            );
           }}
         >
           <Text style={[styles.modeChipText, engine === 'live-stt' && styles.modeChipTextOn]}>
             Live STT
           </Text>
         </TouchableOpacity>
+
         <TouchableOpacity
           disabled={phase !== 'idle'}
           style={[styles.modeChip, engine === 'groq-audio' && styles.modeChipOn]}
           onPress={() => {
             setEngine('groq-audio');
-            setStatusNote(
-              settings.groqApiKey
-                ? 'Mode Groq Whisper siap — akurasi tinggi untuk campur Jawa & Indo.'
-                : 'Mode Groq Audio butuh API Key gratis (tap ⚙️ di kanan atas).'
-            );
+            setStatusNote('Mode Groq Whisper — butuh Groq API Key di ⚙️.');
           }}
         >
           <Text style={[styles.modeChipText, engine === 'groq-audio' && styles.modeChipTextOn]}>
-            Groq Whisper
+            Groq
           </Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          disabled={phase !== 'idle'}
-          style={styles.langToggle}
-          onPress={() => setLang((l) => (l === 'id-ID' ? 'jv-ID' : 'id-ID'))}
-        >
-          <Text style={styles.langToggleText}>{lang === 'id-ID' ? 'ID+JV' : 'JAWA'}</Text>
-        </TouchableOpacity>
+
+        {engine === 'live-stt' && (
+          <TouchableOpacity
+            disabled={phase !== 'idle'}
+            style={styles.langToggle}
+            onPress={() => setLang((l) => (l === 'id-ID' ? 'jv-ID' : 'id-ID'))}
+          >
+            <Text style={styles.langToggleText}>{lang === 'id-ID' ? 'ID+JV' : 'JAWA'}</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Metadata + Folder Picker */}
@@ -411,7 +448,7 @@ export function RecordingScreen({
         <TextInput
           value={title}
           onChangeText={setTitle}
-          placeholder="Judul rapat (opsional)"
+          placeholder="Judul rapat (opsional — AI bisa buat)"
           placeholderTextColor="rgba(255,255,255,0.38)"
           style={styles.metaInput}
         />
@@ -424,26 +461,16 @@ export function RecordingScreen({
         />
       </View>
 
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.folderScroll}
-        contentContainerStyle={{ gap: 6 }}
-      >
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.folderScroll} contentContainerStyle={{ gap: 6 }}>
         {folders.map((f) => {
           const active = f.id === folderId;
           return (
             <TouchableOpacity
               key={f.id}
               onPress={() => setFolderId(f.id)}
-              style={[
-                styles.folderPill,
-                active && { backgroundColor: f.color, borderColor: '#FFFFFF' },
-              ]}
+              style={[styles.folderPill, active && { backgroundColor: f.color, borderColor: '#FFFFFF' }]}
             >
-              <Text
-                style={[styles.folderPillText, active && { color: f.textColor, fontWeight: '900' }]}
-              >
+              <Text style={[styles.folderPillText, active && { color: f.textColor, fontWeight: '900' }]}>
                 {f.name}
               </Text>
             </TouchableOpacity>
@@ -451,7 +478,7 @@ export function RecordingScreen({
         })}
       </ScrollView>
 
-      {/* Real-time Waveform */}
+      {/* Waveform */}
       <View style={styles.waveBox}>
         {bars.map((h, i) => (
           <View
@@ -460,61 +487,62 @@ export function RecordingScreen({
               styles.bar,
               {
                 height: phase === 'recording' ? h : 10,
-                backgroundColor: i % 3 === 0 ? '#52B788' : '#2D6A4F',
+                backgroundColor: engine === 'gemini-audio' && i % 3 === 0 ? '#4D96FF' : i % 3 === 0 ? '#52B788' : '#2D6A4F',
               },
             ]}
           />
         ))}
       </View>
 
-      {/* Speaker Initial Switcher */}
-      <View style={styles.speakerRow}>
-        <Text style={styles.speakerLabel}>Pembicara:</Text>
-        {speakers.map((sp) => {
-          const isOn = sp.id === activeSpeakerId;
-          const col = getSpeakerColor(sp.id);
-          return (
-            <TouchableOpacity
-              key={sp.id}
-              onPress={() => setActiveSpeakerId(sp.id)}
-              style={[
-                styles.spChip,
-                { backgroundColor: col.bg, opacity: isOn ? 1 : 0.55 },
-                isOn && styles.spActive,
-              ]}
-            >
-              <Text style={[styles.spChipText, { color: col.text }]}>{getInitials(sp.label)}</Text>
-            </TouchableOpacity>
-          );
-        })}
-        <TouchableOpacity style={styles.spAdd} onPress={handleAddSpeaker}>
-          <Text style={styles.spAddText}>+</Text>
-        </TouchableOpacity>
-      </View>
+      {/* Speaker switcher (only shown for live manual tagging) */}
+      {engine === 'live-stt' && (
+        <View style={styles.speakerRow}>
+          <Text style={styles.speakerLabel}>Pembicara:</Text>
+          {speakers.map((sp) => {
+            const isOn = sp.id === activeSpeakerId;
+            const col = getSpeakerColor(sp.id);
+            return (
+              <TouchableOpacity
+                key={sp.id}
+                onPress={() => setActiveSpeakerId(sp.id)}
+                style={[styles.spChip, { backgroundColor: col.bg, opacity: isOn ? 1 : 0.55 }, isOn && styles.spActive]}
+              >
+                <Text style={[styles.spChipText, { color: col.text }]}>{getInitials(sp.label)}</Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity style={styles.spAdd} onPress={handleAddSpeaker}>
+            <Text style={styles.spAddText}>+</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       <Text style={styles.noteBanner}>{statusNote}</Text>
 
-      {/* Live Transcript Stream */}
+      {/* Feed */}
       <ScrollView style={styles.feed} contentContainerStyle={{ gap: 9 }}>
         {segments.length === 0 && !partialText ? (
           <View style={styles.emptyCard}>
             <Text style={styles.emptyTitle}>
-              {phase === 'recording' ? 'Menunggu ucapanmu...' : 'Transkrip masih kosong.'}
+              {phase === 'recording'
+                ? engine === 'gemini-audio'
+                  ? 'Gemini AI siap mengolah audio ini...'
+                  : 'Menunggu ucapanmu...'
+                : engine === 'gemini-audio'
+                ? 'Mode Gemini AI (Rekomendasi)'
+                : 'Transkrip masih kosong.'}
             </Text>
             <Text style={styles.emptySub}>
-              {engine === 'live-stt'
-                ? 'Ucapkan kalimat Indonesia, Jawa Ngoko, atau Jawa Kromo — teks otomatis muncul & ditag warna.'
-                : 'Audio sedang direkam dan akan ditranskrip otomatis oleh Groq Whisper saat Stop.'}
+              {engine === 'gemini-audio'
+                ? 'Merekam suara asli dengan utuh lalu Gemini otomatis mentranskrip campur Indo + Jawa Ngoko + Kromo, memisahkan P1/P2, dan menarik Keputusan Akhir.'
+                : 'Ucapkan kalimat Indonesia, Jawa Ngoko, atau Jawa Kromo — teks otomatis muncul & ditag warna.'}
             </Text>
           </View>
         ) : (
           segments.map((seg) => {
             const meta = LANG_META[seg.tag];
             return (
-              <View
-                key={seg.id}
-                style={[styles.card, { borderColor: `${meta.color}44`, backgroundColor: `${meta.color}18` }]}
-              >
+              <View key={seg.id} style={[styles.card, { borderColor: `${meta.color}44`, backgroundColor: `${meta.color}18` }]}>
                 <View style={styles.cardTop}>
                   <MobileInitialBadge name={seg.speaker} size={24} />
                   <Text style={styles.speaker}>{seg.speaker}</Text>
@@ -544,61 +572,85 @@ export function RecordingScreen({
           </TouchableOpacity>
         ) : (
           <>
-            <TouchableOpacity
-              style={styles.pauseBtn}
-              onPress={phase === 'recording' ? handlePause : handleStartOrResume}
-            >
+            <TouchableOpacity style={styles.pauseBtn} onPress={phase === 'recording' ? handlePause : handleStartOrResume}>
               <Text style={styles.pauseText}>{phase === 'recording' ? 'Pause' : 'Lanjut'}</Text>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.stopBtn}
-              onPress={handleStopAndOlah}
-              disabled={processing}
-            >
+            <TouchableOpacity style={styles.stopBtn} onPress={handleStopAndOlah} disabled={processing}>
               {processing ? (
                 <ActivityIndicator color="#2B0D17" />
               ) : (
-                <Text style={styles.stopText}>Stop &amp; Crosscheck</Text>
+                <Text style={styles.stopText}>
+                  {engine === 'gemini-audio' ? '✨ Stop & Olah Gemini' : 'Stop & Crosscheck'}
+                </Text>
               )}
             </TouchableOpacity>
           </>
         )}
       </View>
 
-      {/* Groq Whisper Settings Modal */}
+      {/* Settings Modal (Gemini primary + optional Groq/Backend) */}
       <Modal transparent visible={showSettings} animationType="fade" onRequestClose={() => setShowSettings(false)}>
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Pengaturan Transkrip AI</Text>
-            <Text style={styles.modalSub}>
-              Mode Live STT bawaan Android sudah gratis &amp; langsung jalan tanpa key. Untuk akurasi Whisper tinggi (campuran Jawa Ngoko + Kromo + Indo), tempel Groq API Key gratismu di bawah (disimpan lokal di HP).
-            </Text>
-            <Text style={styles.fieldLabel}>Groq API Key (opsional)</Text>
-            <TextInput
-              value={apiKeyDraft}
-              onChangeText={setApiKeyDraft}
-              placeholder="gsk_..."
-              autoCapitalize="none"
-              style={styles.modalInput}
-            />
-            <Text style={styles.fieldLabel}>URL Server Backend (opsional)</Text>
-            <TextInput
-              value={apiUrlDraft}
-              onChangeText={setApiUrlDraft}
-              placeholder="https://noiz.vercel.app"
-              autoCapitalize="none"
-              style={styles.modalInput}
-            />
-            <View style={styles.modalActions}>
-              <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowSettings(false)}>
-                <Text style={styles.cancelText}>Tutup</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={styles.saveBtn} onPress={saveSettings}>
-                <Text style={styles.saveText}>Simpan</Text>
-              </TouchableOpacity>
+          <ScrollView contentContainerStyle={styles.modalScroll} keyboardShouldPersistTaps="handled">
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle}>✨ Koneksi Google Gemini AI</Text>
+              <Text style={styles.modalSub}>
+                Dapatkan API key gratis di <Text style={{ fontWeight: '900' }}>aistudio.google.com/apikey</Text>. Kunci disimpan aman hanya di HP kamu — dipakai untuk transkrip Indo + Ngoko + Kromo, pisah pembicara, rangkuman, dan Keputusan Akhir!
+              </Text>
+
+              <Text style={styles.fieldLabel}>Google Gemini API Key (Rekomendasi)</Text>
+              <TextInput
+                value={geminiDraft}
+                onChangeText={setGeminiDraft}
+                placeholder="AIza..."
+                autoCapitalize="none"
+                style={styles.modalInput}
+              />
+
+              <Text style={styles.fieldLabel}>Model Gemini</Text>
+              <View style={styles.modelRow}>
+                {(['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const).map((m) => (
+                  <TouchableOpacity
+                    key={m}
+                    onPress={() => setModelDraft(m)}
+                    style={[styles.modelChip, modelDraft === m && styles.modelChipOn]}
+                  >
+                    <Text style={[styles.modelChipText, modelDraft === m && styles.modelChipTextOn]}>
+                      {m === 'gemini-3.5-flash-lite' ? '3.5 Flash-Lite' : '3.8 Flash'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.fieldLabel}>Groq API Key (opsional)</Text>
+              <TextInput
+                value={groqDraft}
+                onChangeText={setGroqDraft}
+                placeholder="gsk_..."
+                autoCapitalize="none"
+                style={styles.modalInput}
+              />
+
+              <Text style={styles.fieldLabel}>URL Server Backend (opsional)</Text>
+              <TextInput
+                value={apiUrlDraft}
+                onChangeText={setApiUrlDraft}
+                placeholder="https://noiz.vercel.app"
+                autoCapitalize="none"
+                style={styles.modalInput}
+              />
+
+              <View style={styles.modalActions}>
+                <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowSettings(false)}>
+                  <Text style={styles.cancelText}>Tutup</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.saveBtn} onPress={saveSettings}>
+                  <Text style={styles.saveText}>Simpan</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
+          </ScrollView>
         </View>
       </Modal>
     </View>
@@ -609,52 +661,24 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#0A0A0A', paddingTop: 46, paddingHorizontal: 18, paddingBottom: 96 },
   topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   kicker: { color: '#52B788', fontSize: 11, fontWeight: '800', letterSpacing: 2 },
-  gearBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.1)', alignItems: 'center', justifyContent: 'center' },
+  gearBtn: { width: 34, height: 34, borderRadius: 17, backgroundColor: 'rgba(255,255,255,0.12)', alignItems: 'center', justifyContent: 'center' },
   gearText: { fontSize: 16 },
   timer: { color: '#FFFFFF', fontSize: 46, fontWeight: '900', textAlign: 'center', fontVariant: ['tabular-nums'] },
-  chipBar: { flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 6 },
-  modeChip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.1)' },
+  chipBar: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 6 },
+  modeChip: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.1)' },
   modeChipOn: { backgroundColor: '#6BCB77' },
+  modeChipGemini: { backgroundColor: '#4D96FF' },
   modeChipText: { color: 'rgba(255,255,255,0.75)', fontSize: 11, fontWeight: '800' },
   modeChipTextOn: { color: '#0C2B14', fontWeight: '900' },
+  modeChipGeminiText: { color: '#FFFFFF', fontWeight: '900' },
   langToggle: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, backgroundColor: '#FFE66D' },
   langToggleText: { color: '#2B2300', fontSize: 11, fontWeight: '900' },
   metaRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  metaInput: {
-    flex: 1,
-    backgroundColor: 'rgba(255,255,255,0.08)',
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.12)',
-  },
+  metaInput: { flex: 1, backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 7, fontSize: 12, fontWeight: '700', color: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)' },
   folderScroll: { marginTop: 8, maxHeight: 32 },
-  folderPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
-    backgroundColor: 'rgba(255,255,255,0.06)',
-  },
+  folderPill: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)', backgroundColor: 'rgba(255,255,255,0.06)' },
   folderPillText: { color: 'rgba(255,255,255,0.75)', fontSize: 11, fontWeight: '700' },
-  waveBox: {
-    height: 68,
-    marginTop: 10,
-    backgroundColor: '#101A15',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: 'rgba(45,106,79,0.5)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 5,
-    paddingHorizontal: 12,
-  },
+  waveBox: { height: 68, marginTop: 10, backgroundColor: '#101A15', borderRadius: 20, borderWidth: 1, borderColor: 'rgba(45,106,79,0.5)', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, paddingHorizontal: 12 },
   bar: { width: 5, borderRadius: 99 },
   speakerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, marginTop: 8 },
   speakerLabel: { color: 'rgba(255,255,255,0.55)', fontSize: 11, fontWeight: '700' },
@@ -665,16 +689,9 @@ const styles = StyleSheet.create({
   spAddText: { color: '#FFFFFF', fontSize: 15, fontWeight: '800', marginTop: -1 },
   noteBanner: { color: '#FFE66D', fontSize: 11, textAlign: 'center', marginTop: 6, fontWeight: '600' },
   feed: { flex: 1, marginTop: 8 },
-  emptyCard: {
-    borderRadius: 20,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: 'rgba(255,255,255,0.2)',
-    padding: 18,
-    alignItems: 'center',
-  },
-  emptyTitle: { color: 'rgba(255,255,255,0.82)', fontSize: 13, fontWeight: '800' },
-  emptySub: { color: 'rgba(255,255,255,0.48)', fontSize: 11.5, textAlign: 'center', marginTop: 4, lineHeight: 16 },
+  emptyCard: { borderRadius: 20, borderWidth: 1, borderStyle: 'dashed', borderColor: 'rgba(255,255,255,0.2)', padding: 18, alignItems: 'center' },
+  emptyTitle: { color: 'rgba(255,255,255,0.86)', fontSize: 13, fontWeight: '800' },
+  emptySub: { color: 'rgba(255,255,255,0.5)', fontSize: 11.5, textAlign: 'center', marginTop: 4, lineHeight: 16 },
   card: { borderRadius: 18, padding: 11, borderWidth: 1 },
   cardTop: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 4 },
   speaker: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
@@ -689,14 +706,20 @@ const styles = StyleSheet.create({
   startText: { color: '#0C2B14', fontWeight: '900', fontSize: 16 },
   pauseBtn: { flex: 1, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)', paddingVertical: 15, alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.08)' },
   pauseText: { color: '#FFFFFF', fontWeight: '800', fontSize: 15 },
-  stopBtn: { flex: 1.5, borderRadius: 999, paddingVertical: 15, alignItems: 'center', backgroundColor: '#FF6B9D' },
+  stopBtn: { flex: 1.6, borderRadius: 999, paddingVertical: 15, alignItems: 'center', backgroundColor: '#FF6B9D' },
   stopText: { color: '#2B0D17', fontWeight: '900', fontSize: 14 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center' },
+  modalScroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
   modalCard: { backgroundColor: '#FEFAE0', borderRadius: 26, padding: 20 },
   modalTitle: { fontSize: 19, fontWeight: '900', color: '#0A0A0A' },
-  modalSub: { fontSize: 11.5, color: 'rgba(10,10,10,0.65)', marginTop: 4, lineHeight: 16 },
+  modalSub: { fontSize: 11.5, color: 'rgba(10,10,10,0.68)', marginTop: 4, lineHeight: 16 },
   fieldLabel: { fontSize: 11, fontWeight: '800', color: '#0A0A0A', marginTop: 12, marginBottom: 4 },
   modalInput: { backgroundColor: '#FFFFFF', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
+  modelRow: { flexDirection: 'row', gap: 8 },
+  modelChip: { flex: 1, paddingVertical: 8, borderRadius: 999, alignItems: 'center', backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
+  modelChipOn: { backgroundColor: '#4D96FF', borderColor: '#4D96FF' },
+  modelChipText: { fontSize: 11, fontWeight: '800', color: '#0A0A0A' },
+  modelChipTextOn: { color: '#FFFFFF' },
   modalActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
   cancelBtn: { flex: 1, backgroundColor: '#EFEBE1', borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
   cancelText: { fontWeight: '800', color: '#0A0A0A' },

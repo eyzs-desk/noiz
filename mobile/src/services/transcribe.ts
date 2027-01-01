@@ -6,19 +6,20 @@ import {
   type MeetingRecord,
   type TranscriptSegment,
 } from '@noiz/shared';
+import {
+  summarizeTranscriptWithGemini,
+  transcribeAndSummarizeWithGemini,
+} from './gemini';
 
 const GROQ_WHISPER_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
 export interface ProcessMeetingResult {
-  mode: 'live-stt' | 'groq-direct' | 'backend-api' | 'empty-draft';
+  mode: 'gemini-audio' | 'gemini-summary' | 'live-stt' | 'groq-direct' | 'backend-api' | 'empty-draft';
   segments: TranscriptSegment[];
   meeting: MeetingRecord;
   notice?: string;
 }
 
-/**
- * Direct Groq Whisper upload straight from the Android phone (no Vercel backend required!).
- */
 async function transcribeWithGroqDirect(
   audioUri: string,
   groqApiKey: string,
@@ -62,7 +63,6 @@ async function transcribeWithGroqDirect(
         const clean = (seg.text ?? '').trim();
         if (!clean) return null;
         const startSec = Math.max(0, Math.round(seg.start ?? 0));
-        // Heuristic pause-based speaker change hint (user can refine in Crosscheck)
         if (i > 0 && startSec - prevEnd >= 3) {
           speakerNum = speakerNum === 1 ? 2 : 1;
         }
@@ -116,43 +116,90 @@ export async function processRecordedMeeting(params: {
   audioUri: string | null;
   liveSegments: TranscriptSegment[];
   lang: 'id-ID' | 'jv-ID';
+  preferredEngine?: 'live-stt' | 'gemini-audio' | 'groq-audio';
+  geminiApiKey?: string;
+  geminiModel?: string;
   groqApiKey?: string;
   apiBaseUrl?: string;
 }): Promise<ProcessMeetingResult> {
-  const location = params.location || 'Tatap Muka / Offline';
+  const location = params.location || 'Tatap Muka';
   let segments = [...params.liveSegments];
   let mode: ProcessMeetingResult['mode'] = 'live-stt';
   let notice: string | undefined;
+  let customNotulen = null;
 
-  // If we recorded audio without live STT lines, transcribe via Groq direct OR custom backend API
-  if (segments.length === 0 && params.audioUri) {
-    if (params.groqApiKey?.trim()) {
-      try {
-        segments = await transcribeWithGroqDirect(params.audioUri, params.groqApiKey, params.lang);
-        mode = 'groq-direct';
-      } catch (err) {
-        notice = err instanceof Error ? err.message : 'Gagal menghubungi Groq Whisper.';
+  // 1) Preferred multimodal Gemini audio mode (transcribe + diarize + summarize + keputusan in ONE call!)
+  if (
+    (params.preferredEngine === 'gemini-audio' || segments.length === 0) &&
+    params.audioUri &&
+    params.geminiApiKey?.trim()
+  ) {
+    try {
+      const gem = await transcribeAndSummarizeWithGemini({
+        audioUri: params.audioUri,
+        apiKey: params.geminiApiKey,
+        model: params.geminiModel,
+        title: params.title,
+        location,
+      });
+      if (gem.segments.length > 0) {
+        segments = gem.segments;
+        customNotulen = gem.notulen;
+        mode = 'gemini-audio';
       }
-    } else if (params.apiBaseUrl?.trim()) {
-      try {
-        const form = new FormData();
-        form.append('audio', {
-          uri: params.audioUri,
-          name: `noiz-${Date.now()}.m4a`,
-          type: 'audio/m4a',
-        } as unknown as Blob);
-        const res = await fetch(`${params.apiBaseUrl.replace(/\/$/, '')}/api/transcribe`, {
-          method: 'POST',
-          body: form,
-        });
-        const data = await res.json();
-        if (data?.ok && Array.isArray(data.segments) && data.segments.length > 0) {
-          segments = data.segments;
-          mode = 'backend-api';
-        }
-      } catch {
-        notice = 'Server transkrip tidak dapat dijangkau.';
+    } catch (err) {
+      notice = err instanceof Error ? err.message : 'Gagal menghubungi Google Gemini.';
+    }
+  }
+
+  // 2) Groq Whisper audio fallback
+  if (segments.length === 0 && params.audioUri && params.groqApiKey?.trim()) {
+    try {
+      segments = await transcribeWithGroqDirect(params.audioUri, params.groqApiKey, params.lang);
+      mode = 'groq-direct';
+    } catch (err) {
+      notice = err instanceof Error ? err.message : 'Gagal menghubungi Groq Whisper.';
+    }
+  }
+
+  // 3) Optional deployed backend API fallback
+  if (segments.length === 0 && params.audioUri && params.apiBaseUrl?.trim()) {
+    try {
+      const form = new FormData();
+      form.append('audio', {
+        uri: params.audioUri,
+        name: `noiz-${Date.now()}.m4a`,
+        type: 'audio/m4a',
+      } as unknown as Blob);
+      const res = await fetch(`${params.apiBaseUrl.replace(/\/$/, '')}/api/transcribe`, {
+        method: 'POST',
+        body: form,
+      });
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.segments) && data.segments.length > 0) {
+        segments = data.segments;
+        mode = 'backend-api';
       }
+    } catch {
+      notice = 'Server transkrip tidak dapat dijangkau.';
+    }
+  }
+
+  // 4) If we captured Live STT (or Groq) segments AND have Gemini key, let Gemini intelligently summarize & extract Keputusan Akhir!
+  if (!customNotulen && segments.length > 0 && params.geminiApiKey?.trim()) {
+    try {
+      const gemSum = await summarizeTranscriptWithGemini({
+        title: params.title,
+        segments,
+        apiKey: params.geminiApiKey,
+        model: params.geminiModel,
+        location,
+      });
+      segments = gemSum.segments;
+      customNotulen = gemSum.notulen;
+      mode = mode === 'live-stt' ? 'gemini-summary' : mode;
+    } catch (err) {
+      notice = err instanceof Error ? err.message : 'Ringkasan Gemini gagal, memakai ringkasan lokal.';
     }
   }
 
@@ -160,16 +207,21 @@ export async function processRecordedMeeting(params: {
     mode = 'empty-draft';
   }
 
-  const notulen = buildOfflineNotulen(params.title, segments, { location });
+  const notulen =
+    customNotulen ?? buildOfflineNotulen(params.title, segments, { location });
+
   const meeting: MeetingRecord = {
     id: `mtg-${Date.now()}`,
     folderId: params.folderId,
-    title: params.title,
+    title: notulen.judul || params.title,
     date: notulen.tanggal,
     duration: params.duration,
     location,
     audioUrl: params.audioUri ?? undefined,
-    source: mode === 'groq-direct' || mode === 'backend-api' ? 'online-groq' : 'live-stt',
+    source:
+      mode === 'gemini-audio' || mode === 'gemini-summary' || mode === 'groq-direct' || mode === 'backend-api'
+        ? 'online-groq'
+        : 'live-stt',
     segments,
     notulen: {
       ...notulen,

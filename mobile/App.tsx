@@ -145,6 +145,8 @@ export default function App() {
         <ResultScreen
           meeting={activeMeeting}
           folders={folders}
+          settings={settings}
+          onSaveSettings={(next) => persist(folders, meetings, next)}
           onUpdateMeeting={handleUpdateMeeting}
           onDeleteMeeting={handleDeleteMeeting}
           onStartRecord={() => setRoute('record')}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,6 +24,8 @@ import {
 import { GridPaperBg } from '../components/GridPaperBg';
 import { MobileInitialBadge } from '../components/MobileInitialBadge';
 import { exportNotulenPdf, shareToWhatsApp } from '../services/export';
+import { DEFAULT_GEMINI_MODEL, summarizeTranscriptWithGemini } from '../services/gemini';
+import type { NoizSettings } from '../services/storage';
 
 const TEMPLATE_OPTS: Array<{ key: NotulenTemplate; label: string }> = [
   { key: 'umum', label: 'Umum' },
@@ -32,6 +36,8 @@ const TEMPLATE_OPTS: Array<{ key: NotulenTemplate; label: string }> = [
 interface Props {
   meeting: MeetingRecord | null;
   folders: MeetingFolder[];
+  settings: NoizSettings;
+  onSaveSettings: (next: NoizSettings) => void;
   onUpdateMeeting: (meeting: MeetingRecord) => void;
   onDeleteMeeting: (id: string) => void;
   onStartRecord: () => void;
@@ -40,6 +46,8 @@ interface Props {
 export function ResultScreen({
   meeting: incoming,
   folders,
+  settings,
+  onSaveSettings,
   onUpdateMeeting,
   onDeleteMeeting,
   onStartRecord,
@@ -48,6 +56,9 @@ export function ResultScreen({
   const [tab, setTab] = useState<'crosscheck' | 'transkrip' | 'notulen'>(
     incoming?.notulen.crosschecked === false ? 'crosscheck' : 'notulen'
   );
+  const [summarizing, setSummarizing] = useState(false);
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [keyDraft, setKeyDraft] = useState(settings.geminiApiKey || '');
 
   useEffect(() => {
     setMeeting(incoming);
@@ -84,6 +95,9 @@ export function ResultScreen({
 
   const kop = meeting.notulen.kopSurat ?? DEFAULT_KOP_SURAT;
   const template: NotulenTemplate = meeting.notulen.template ?? 'umum';
+  const finalDecision =
+    meeting.notulen.keputusan.find((k) => /^keputusan akhir:/i.test(k)) ??
+    meeting.notulen.keputusan[0];
 
   const commit = (next: MeetingRecord) => {
     setMeeting(next);
@@ -135,7 +149,56 @@ export function ResultScreen({
     });
   };
 
-  const finalizeCrosscheck = () => {
+  const runGeminiSummary = async (overrideKey?: string, markFinal = true) => {
+    const apiKey = (overrideKey ?? settings.geminiApiKey ?? '').trim();
+    if (!apiKey) {
+      setKeyDraft('');
+      setShowKeyModal(true);
+      return;
+    }
+
+    setSummarizing(true);
+    try {
+      const cleanSegments = meeting.segments.map((s) => ({
+        ...s,
+        speaker: s.speaker.trim() || 'Pembicara',
+        verified: markFinal ? true : s.verified,
+      }));
+      const gem = await summarizeTranscriptWithGemini({
+        title: meeting.notulen.judul,
+        segments: cleanSegments,
+        apiKey,
+        model: settings.geminiModel || DEFAULT_GEMINI_MODEL,
+        location: meeting.notulen.lokasi,
+        template,
+        kopSurat: kop,
+      });
+      commit({
+        ...meeting,
+        title: gem.notulen.judul,
+        source: 'online-groq',
+        segments: gem.segments,
+        notulen: {
+          ...gem.notulen,
+          crosschecked: markFinal,
+        },
+      });
+      setTab('notulen');
+    } catch (e) {
+      Alert.alert(
+        'Gagal Menghubungi Gemini',
+        e instanceof Error ? e.message : 'Periksa API key dan koneksi internet.'
+      );
+    } finally {
+      setSummarizing(false);
+    }
+  };
+
+  const finalizeCrosscheck = async () => {
+    if (settings.geminiApiKey?.trim()) {
+      await runGeminiSummary(settings.geminiApiKey, true);
+      return;
+    }
     const cleanSegments = meeting.segments.map((s) => ({
       ...s,
       speaker: s.speaker.trim() || 'Pembicara',
@@ -193,7 +256,6 @@ export function ResultScreen({
           </TouchableOpacity>
         </View>
 
-        {/* Move Folder selector synced with Saved */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 10 }} contentContainerStyle={{ gap: 6 }}>
           {folders.map((f) => {
             const on = meeting.folderId === f.id;
@@ -221,6 +283,21 @@ export function ResultScreen({
             <Text style={styles.waText}>Share WA</Text>
           </TouchableOpacity>
         </View>
+
+        {/* Primary Gemini Summarize & Final Decision CTA */}
+        <TouchableOpacity
+          style={styles.geminiBtn}
+          disabled={summarizing}
+          onPress={() => runGeminiSummary(undefined, meeting.notulen.crosschecked ?? true)}
+        >
+          {summarizing ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <Text style={styles.geminiBtnText}>
+              ✨ Rangkum &amp; Ambil Keputusan dgn Gemini
+            </Text>
+          )}
+        </TouchableOpacity>
 
         {/* 3 Tabs */}
         <View style={styles.tabs}>
@@ -303,8 +380,16 @@ export function ResultScreen({
               );
             })}
 
-            <TouchableOpacity style={styles.finalBtn} onPress={finalizeCrosscheck}>
-              <Text style={styles.finalBtnText}>✓ Fix &amp; Finalkan Notulen</Text>
+            <TouchableOpacity style={styles.finalBtn} onPress={finalizeCrosscheck} disabled={summarizing}>
+              {summarizing ? (
+                <ActivityIndicator color="#FFE66D" />
+              ) : (
+                <Text style={styles.finalBtnText}>
+                  {settings.geminiApiKey?.trim()
+                    ? '✨ Fix & Rangkum dengan Gemini'
+                    : '✓ Fix & Finalkan Notulen'}
+                </Text>
+              )}
             </TouchableOpacity>
           </View>
         )}
@@ -366,6 +451,19 @@ export function ResultScreen({
                 </View>
               )}
               <Text style={styles.notulenTitle}>{meeting.notulen.judul}</Text>
+
+              {finalDecision ? (
+                <View style={styles.decisionBox}>
+                  <Text style={styles.decisionLabel}>🎯 KEPUTUSAN AKHIR</Text>
+                  <Text style={styles.decisionText}>
+                    {finalDecision.replace(/^keputusan akhir:\s*/i, '')}
+                  </Text>
+                </View>
+              ) : null}
+
+              <Text style={styles.sectionTitle}>Ringkasan</Text>
+              <Text style={styles.bodyText}>{meeting.notulen.ringkasan}</Text>
+
               <Text style={styles.sectionTitle}>Peserta</Text>
               <View style={styles.pesertaWrap}>
                 {meeting.notulen.peserta.map((p) => (
@@ -376,7 +474,7 @@ export function ResultScreen({
                 ))}
               </View>
 
-              <Text style={styles.sectionTitle}>Keputusan &amp; Poin Utama</Text>
+              <Text style={styles.sectionTitle}>Poin Keputusan</Text>
               {meeting.notulen.keputusan.map((k, idx) => (
                 <Text key={idx} style={styles.bullet}>
                   {idx + 1}. {k}
@@ -403,6 +501,42 @@ export function ResultScreen({
           </>
         )}
       </ScrollView>
+
+      {/* Inline Gemini Key Prompt Modal */}
+      <Modal transparent visible={showKeyModal} animationType="fade" onRequestClose={() => setShowKeyModal(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Hubungkan Google Gemini</Text>
+            <Text style={styles.modalSub}>
+              Tempel API Key gratis dari aistudio.google.com/apikey supaya NOIZ bisa merangkum 3 bahasa &amp; mengambil Keputusan Akhir secara akurat!
+            </Text>
+            <TextInput
+              value={keyDraft}
+              onChangeText={setKeyDraft}
+              placeholder="AIza..."
+              autoCapitalize="none"
+              style={styles.modalInput}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity style={styles.cancelBtn} onPress={() => setShowKeyModal(false)}>
+                <Text style={styles.cancelText}>Batal</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.saveBtn}
+                onPress={() => {
+                  const k = keyDraft.trim();
+                  if (!k) return;
+                  onSaveSettings({ ...settings, geminiApiKey: k });
+                  setShowKeyModal(false);
+                  runGeminiSummary(k, true);
+                }}
+              >
+                <Text style={styles.saveText}>Simpan &amp; Rangkum</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </GridPaperBg>
   );
 }
@@ -422,10 +556,12 @@ const styles = StyleSheet.create({
   folderChip: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 999, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
   folderChipText: { fontSize: 11, fontWeight: '700', color: '#0A0A0A' },
   actions: { flexDirection: 'row', gap: 10, marginTop: 12 },
-  pdfBtn: { flex: 1, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
+  pdfBtn: { flex: 1, backgroundColor: '#0A0A0A', borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
   pdfText: { color: '#FFE66D', fontSize: 12, fontWeight: '900' },
-  waBtn: { flex: 1, backgroundColor: '#6BCB77', borderRadius: 999, paddingVertical: 13, alignItems: 'center' },
+  waBtn: { flex: 1, backgroundColor: '#6BCB77', borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
   waText: { color: '#0C2B14', fontSize: 12, fontWeight: '900' },
+  geminiBtn: { marginTop: 10, backgroundColor: '#4D96FF', borderRadius: 999, paddingVertical: 12, alignItems: 'center', shadowColor: '#4D96FF', shadowOpacity: 0.28, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  geminiBtnText: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '900' },
   tabs: { flexDirection: 'row', backgroundColor: '#FFFFFF', borderRadius: 999, padding: 5, marginTop: 12 },
   tabBtn: { flex: 1, borderRadius: 999, paddingVertical: 10, alignItems: 'center' },
   tabCrosscheck: { backgroundColor: '#FF6B9D' },
@@ -444,7 +580,7 @@ const styles = StyleSheet.create({
   mapSub: { fontSize: 11.5, color: 'rgba(10,10,10,0.6)', marginTop: 2, marginBottom: 10 },
   mapRow: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 8, marginTop: 7 },
   mapInput: { flex: 1, fontSize: 14, fontWeight: '800', color: '#0A0A0A' },
-  card: { backgroundColor: '#FFFFFF', borderRadius: 24, padding: 16, marginTop: 4, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  card: { backgroundColor: '#FFFFFF', borderRadius: 24, padding: 16, marginTop: 8, shadowColor: '#000', shadowOpacity: 0.08, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
   rowTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   rowSpeaker: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   speaker: { fontSize: 14, fontWeight: '900', color: '#0A0A0A' },
@@ -463,6 +599,9 @@ const styles = StyleSheet.create({
   kopBig: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 2 },
   kopAddr: { fontSize: 10, color: '#666', marginTop: 2 },
   notulenTitle: { fontSize: 18, fontWeight: '900', color: '#0A0A0A', marginBottom: 10 },
+  decisionBox: { backgroundColor: '#E8F3FF', borderRadius: 18, padding: 13, marginBottom: 10, borderWidth: 1, borderColor: 'rgba(77,150,255,0.4)' },
+  decisionLabel: { fontSize: 10, fontWeight: '900', letterSpacing: 1.2, color: '#1B59B0' },
+  decisionText: { fontSize: 13.5, fontWeight: '800', color: '#0A1E3D', marginTop: 3, lineHeight: 19 },
   sectionTitle: { fontSize: 14, fontWeight: '900', color: '#0A0A0A', marginTop: 14, marginBottom: 6 },
   pesertaWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   pesertaPill: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#FAF8F2', borderRadius: 999, paddingVertical: 4, paddingLeft: 4, paddingRight: 10 },
@@ -474,4 +613,14 @@ const styles = StyleSheet.create({
   todoTask: { fontSize: 13, fontWeight: '800', color: '#0A0A0A' },
   strike: { textDecorationLine: 'line-through', color: '#666' },
   todoMeta: { fontSize: 11, color: '#666', marginTop: 2 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20 },
+  modalCard: { backgroundColor: '#FEFAE0', borderRadius: 26, padding: 20 },
+  modalTitle: { fontSize: 19, fontWeight: '900', color: '#0A0A0A' },
+  modalSub: { fontSize: 12, color: 'rgba(10,10,10,0.68)', marginTop: 5, lineHeight: 17 },
+  modalInput: { marginTop: 12, backgroundColor: '#FFFFFF', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 11, fontSize: 13, borderWidth: 1, borderColor: 'rgba(10,10,10,0.12)' },
+  modalActions: { flexDirection: 'row', gap: 10, marginTop: 16 },
+  cancelBtn: { flex: 1, backgroundColor: '#EFEBE1', borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
+  cancelText: { fontWeight: '800', color: '#0A0A0A' },
+  saveBtn: { flex: 1.3, backgroundColor: '#4D96FF', borderRadius: 999, paddingVertical: 12, alignItems: 'center' },
+  saveText: { fontWeight: '900', color: '#FFFFFF' },
 });

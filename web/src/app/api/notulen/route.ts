@@ -76,15 +76,92 @@ export async function POST(req: Request) {
       );
     }
 
+    const geminiKey = process.env.GEMINI_API_KEY;
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
     const groqKey = process.env.GROQ_API_KEY;
-    let notulen: NotulenSummary;
-    let provider: 'groq-llama' | 'offline-rules' = 'offline-rules';
+    let notulen: NotulenSummary | undefined;
+    let provider: 'google-gemini' | 'groq-llama' | 'offline-rules' = 'offline-rules';
 
-    if (groqKey) {
+    const transcriptFormatted = segments
+      .map((s) => `[${s.tag}] ${s.speaker} (${s.timestamp}): ${s.text}`)
+      .join('\n');
+
+    if (geminiKey) {
       try {
-        const transcriptFormatted = segments
-          .map((s) => `[${s.tag}] ${s.speaker} (${s.timestamp}): ${s.text}`)
-          .join('\n');
+        const gemRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            geminiModel
+          )}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: `Kamu adalah asisten notulis NOIZ yang fasih Bahasa Indonesia, Jawa Ngoko, dan Jawa Kromo Alus. ${TEMPLATE_SYSTEM_HINT[template]}\n\nJudul: ${title}\nLokasi: ${location}\n\nTranskrip:\n${transcriptFormatted}\n\nKembalikan HANYA JSON valid: {"judul":"string","ringkasan":"string","keputusanAkhir":"string","peserta":["string"],"keputusan":["string"],"todoList":[{"id":"t1","task":"string","owner":"string","due":"string","done":false}]}`,
+                    },
+                  ],
+                },
+              ],
+              generationConfig: { responseMimeType: 'application/json' },
+            }),
+          }
+        );
+
+        if (gemRes.ok) {
+          const gemData = (await gemRes.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const rawJson = gemData.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('')
+            .trim()
+            .replace(/^```(?:json)?\s*/i, '')
+            .replace(/\s*```$/i, '');
+          if (rawJson) {
+            const parsed = JSON.parse(rawJson) as Partial<NotulenSummary> & {
+              keputusanAkhir?: string;
+            };
+            const keputusan = Array.isArray(parsed.keputusan) ? [...parsed.keputusan] : [];
+            if (parsed.keputusanAkhir?.trim()) {
+              keputusan.unshift(`Keputusan Akhir: ${parsed.keputusanAkhir.trim()}`);
+            }
+            notulen = {
+              judul: parsed.judul || title,
+              template,
+              nomorSurat: template === 'instansi' ? '005 / 001 / 2027' : undefined,
+              tanggal: new Date().toLocaleDateString('id-ID', {
+                weekday: 'long',
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric',
+              }),
+              lokasi: location,
+              peserta:
+                Array.isArray(parsed.peserta) && parsed.peserta.length > 0
+                  ? parsed.peserta
+                  : Array.from(new Set(segments.map((s) => s.speaker))),
+              ringkasan:
+                parsed.ringkasan ||
+                buildOfflineNotulen(title, segments, { location, template, kopSurat }).ringkasan,
+              keputusan,
+              todoList: Array.isArray(parsed.todoList) ? parsed.todoList : [],
+              statistikBahasa: computeLanguageStats(segments),
+              kopSurat,
+            };
+            provider = 'google-gemini';
+          }
+        }
+      } catch (gemErr) {
+        console.warn('[/api/notulen] Gemini fallback:', gemErr);
+      }
+    }
+
+    if (!notulen && groqKey) {
+      try {
 
         const llmRes = await fetch(GROQ_CHAT_URL, {
           method: 'POST',
@@ -150,7 +227,9 @@ export async function POST(req: Request) {
         console.warn('[/api/notulen] Groq LLM fallback to offline rules:', llmErr);
         notulen = buildOfflineNotulen(title, segments, { location, template, kopSurat });
       }
-    } else {
+    }
+
+    if (!notulen) {
       notulen = buildOfflineNotulen(title, segments, { location, template, kopSurat });
     }
 
@@ -162,7 +241,10 @@ export async function POST(req: Request) {
       duration,
       location,
       audioUrl: body.audioUrl,
-      source: provider === 'groq-llama' ? ('online-groq' as const) : ('offline-whisper' as const),
+      source:
+        provider === 'google-gemini' || provider === 'groq-llama'
+          ? ('online-groq' as const)
+          : ('offline-whisper' as const),
       segments,
       notulen,
     };

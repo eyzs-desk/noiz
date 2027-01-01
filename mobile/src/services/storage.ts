@@ -2,6 +2,8 @@ import * as FileSystem from 'expo-file-system';
 import { SEED_FOLDERS, type MeetingFolder, type MeetingRecord } from '@noiz/shared';
 
 export interface NoizSettings {
+  geminiApiKey: string;
+  geminiModel: string;
   groqApiKey: string;
   apiBaseUrl: string;
   defaultLang: 'id-ID' | 'jv-ID';
@@ -17,6 +19,8 @@ export interface NoizStoreData {
 const STORE_PATH = `${FileSystem.documentDirectory}noiz-store-v2.json`;
 
 export const DEFAULT_SETTINGS: NoizSettings = {
+  geminiApiKey: '',
+  geminiModel: 'gemini-3.5-flash-lite',
   groqApiKey: '',
   apiBaseUrl: '',
   defaultLang: 'id-ID',
